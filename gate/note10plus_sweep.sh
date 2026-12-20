@@ -21,7 +21,7 @@ D=$(awk '/^adb_serial:/{print $2}' $P); IP=$(awk '/^wifi_ip:/{print $2}' $P); SK
 U=http://$IP:8080; O=gate/out-note10plus; mkdir -p $O
 PR="code1 g1 g3"; RUNS=3; [ $QUICK = 1 ] && { PR="code1"; RUNS=2; }
 TSV=$O/results.tsv
-echo -e "stage\tlabel\tcpus\thot\tdraft\tminu\tffnpar\tspin\thcch\tra_kb\trt_prio\tmin_toks\tmean_toks\tstart_skin_c\tend_skin_c\tfreq_before\tfreq_after" > $TSV
+echo -e "stage\tlabel\tcpus\thot\tdraft\tminu\tffnpar\tspin\thcch\tra_kb\trt_prio\tadapt\txp\tdynk\tmin_toks\tmean_toks\tstart_skin_c\tend_skin_c\tfreq_before\tfreq_after" > $TSV
 
 if [ $AIRPLANE = 1 ]; then
   adb -s $D forward tcp:18080 tcp:8080 >/dev/null && U=http://127.0.0.1:18080
@@ -40,13 +40,16 @@ guard() { # pause >42C until <39C, stop >46C
 }
 
 # current winner state, updated stage by stage
-CPUS=7,4,5,6,0,1; HOT=200; DRAFT=0:10:1:0:0.9; MINU=2; FFNPAR=1; SPIN=200000; HCCH=64; RA=32; RT=0
+CPUS=7,4,5,6,0,1; HOT=200; DRAFT=0:10:1:0:0.9; MINU=2; FFNPAR=1; SPIN=200000; HCCH=64; RA=32; RT=0; ADAPT=0; XP=0; DYNK=off
 run_config() { # stage label -- uses the winner-state globals; caller sets the knob under test first
   local stage=$1 label=$2
   cool; guard
   python3 phone/mkargs.py $P --topk 8 --cpus $CPUS --hot $HOT --draft $DRAFT > $O/engine.args.$label
   { echo "export NORD_MINU=$MINU"; echo "export NORD_FFN_PAR=$FFNPAR"; echo "export NORD_SPIN=$SPIN"
-    echo "export NORD_HCCH=$HCCH"; [ "$RT" != 0 ] && echo "export NORD_RT_PRIO=$RT"; } >> $O/engine.args.$label
+    echo "export NORD_HCCH=$HCCH"; [ "$RT" != 0 ] && echo "export NORD_RT_PRIO=$RT"
+    [ "$ADAPT" != 0 ] && echo "export NORD_ADAPT_DRAFT=$ADAPT"
+    [ "$XP" != 0 ] && echo "export NORD_XPREFETCH=$XP"
+    [ "$DYNK" != off ] && echo "export NORD_DYNK=$DYNK"; } >> $O/engine.args.$label
   adb -s $D push $O/engine.args.$label /data/local/tmp/chat/engine.args >/dev/null
   # the server re-reads draft.cfg per request; a stale one silently overrides engine.args SWEEP
   adb -s $D shell "echo $DRAFT > /data/local/tmp/chat/draft.cfg" </dev/null >/dev/null
@@ -54,7 +57,7 @@ run_config() { # stage label -- uses the winner-state globals; caller sets the k
   adb -s $D shell 'sh /data/local/tmp/chat/chat.sh stop; sh /data/local/tmp/chat/chat.sh start lan' </dev/null >/dev/null
   sleep 5; curl -s -m 900 $U/v1/chat/completions -H 'Content-Type: application/json' -d @gate/rl/hi.json > /dev/null
   log=$(adb -s $D shell 'grep -h "experts" /data/local/tmp/chat/server.log | tail -1' </dev/null | tr -d '\r')
-  echo "### $stage $label cpus=$CPUS hot=$HOT draft=$DRAFT minu=$MINU ffnpar=$FFNPAR spin=$SPIN hcch=$HCCH ra=$RA rt=$RT | $log"
+  echo "### $stage $label cpus=$CPUS hot=$HOT draft=$DRAFT minu=$MINU ffnpar=$FFNPAR spin=$SPIN hcch=$HCCH ra=$RA rt=$RT adapt=$ADAPT xp=$XP dynk=$DYNK | $log"
   case "$log" in *"experts 8/"*) ;; *) echo "FAIL: engine log does not show experts 8/... (got: $log)"; exit 4;; esac
   local t0=$(skin) f0=$(freq) vals=""
   for r in $(seq 1 $RUNS); do for p in $PR; do
@@ -63,11 +66,11 @@ run_config() { # stage label -- uses the winner-state globals; caller sets the k
     v=$(python3 -c "import json;print(json.load(open('$O/$label-r$r-$p.json'))['timings']['predicted_per_second'])")
     echo "  $p r$r $v tok/s skin $(( $(skin) / 1000 ))C"; vals="$vals $v"
   done; done
-  python3 - $TSV $stage $label $CPUS $HOT $DRAFT $MINU $FFNPAR $SPIN $HCCH $RA $RT $t0 $(skin) ${f0:-0} $(freq) $vals <<'PY'
+  python3 - $TSV $stage $label $CPUS $HOT $DRAFT $MINU $FFNPAR $SPIN $HCCH $RA $RT $ADAPT $XP $DYNK $t0 $(skin) ${f0:-0} $(freq) $vals <<'PY'
 import sys
-tsv, stage, label, cpus, hot, draft, minu, ffnpar, spin, hcch, ra, rt, t0, t1, f0, f1 = sys.argv[1:17]
-vals = [float(x) for x in sys.argv[17:]]
-row = [stage, label, cpus, hot, draft, minu, ffnpar, spin, hcch, ra, rt,
+tsv, stage, label, cpus, hot, draft, minu, ffnpar, spin, hcch, ra, rt, adapt, xp, dynk, t0, t1, f0, f1 = sys.argv[1:20]
+vals = [float(x) for x in sys.argv[20:]]
+row = [stage, label, cpus, hot, draft, minu, ffnpar, spin, hcch, ra, rt, adapt, xp, dynk,
        f"{min(vals):.2f}", f"{sum(vals)/len(vals):.2f}",
        f"{int(t0)/1000:.1f}", f"{int(t1)/1000:.1f}", f0, f1]
 open(tsv, 'a').write('\t'.join(row) + '\n')
@@ -116,6 +119,15 @@ if [ $UNROOTED = 0 ]; then
   RA=128; run_config ra ra-128
   keep ra ra_kb 32; RA=$WINNER; echo "winner ra_kb: $RA"
 fi
+# stage 6: exact "revolution" prototypes (docs/REVOLUTION.md); keep only if they beat PREV
+ADAPT=0.25:0.35:0.1; run_config adapt adapt-draft
+keep adapt adapt 0; ADAPT=$WINNER; echo "winner adapt: $ADAPT"
+XP=24; run_config xp xprefetch-24
+keep xp xp 0; XP=$WINNER; echo "winner xp: $XP"
+# aggressive stage (quality-changing, breaks strict 8-expert): measured for information,
+# never part of the default-profile verdict; sweep_verdict.py reports it separately
+DYNK=0.8:4; run_config agg agg-dynk-0.8-4
+DYNK=off
 
 echo; column -t -s$'\t' $TSV
 # leave the phone on the winning draft config

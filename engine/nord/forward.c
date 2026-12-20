@@ -1,6 +1,7 @@
 // qwen4exp forward pass for N tokens (1..NORD_MAXT), mirroring llama.cpp src/models/qwen4exp.cpp.
 #define _GNU_SOURCE
 #include "nord.h"
+#include "adapt.h"
 int nord_ptr_in_arena(const void *p);
 long nord_cold_hits;
 double nord_gdn_sub[4];   // conv, recurrence, norm (seconds, summed)
@@ -849,6 +850,90 @@ static void layer_attn(Model *m, State *st, int il, int N, const float *x, float
 // ------------------------------------------------------------------ MoE FFN
 static float eskip_tau(void) { static float t = -1; if (t < 0) t = getenv("NORD_ESKIP") ? atof(getenv("NORD_ESKIP")) : 0; return t; }
 long nord_eskip_drop;
+
+// --- "Revolution" prototypes (docs/REVOLUTION.md) ---
+// NORD_XPREFETCH=cap (exact): Fate (arXiv:2502.12224) / EdgeMoE (arXiv:2308.14352) style
+// cross-layer expert prediction. An online transition table (prev-layer expert -> this-layer
+// expert) predicts this layer's cold experts before the router runs and WILLNEEDs them, so
+// flash reads overlap the router + attention tail. Prefetch only: answers cannot change.
+// NORD_DYNK="mass:min_k" (AGGRESSIVE, quality-changing, default off): dynamic expert count
+// by cumulative router mass, MoDES-style (arXiv:2511.15690) with per-layer importance from
+// NORD_DYNK_ALPHA="a0,a1,..." (default all 1). Breaks strict 8-expert; never a default.
+// NORD_ROUTER_STATS=file: dump router-mass histograms at exit (instrumentation for dynk).
+static int xp_cap = -1; static uint16_t *xp_trans;   // [layer][prev][cur], saturating
+static int xp_prev[MAXT][16], xp_prev_il = -1, xp_prev_n, xp_prev_ku;
+static unsigned char xp_pred[512]; static int xp_pred_il = -1;
+long nord_xp_pred, nord_xp_hit, nord_xp_cold;   // predicted / predicted-and-used cold / all cold picks
+static float dynk_mass = -1; static int dynk_min = 4; static float dynk_alpha[128];
+long nord_dynk_drop, nord_dynk_tok;
+static const char *rstats_path; static long rs_tok, rs_keep[6]; static double rs_wsum[16];
+static void rev_dump(void);
+static void rev_init(void) {
+    if (xp_cap >= 0) return;
+    const char *e = getenv("NORD_XPREFETCH"); xp_cap = e ? atoi(e) : 0;
+    if (xp_cap) xp_trans = calloc((size_t)128 * 512 * 512, sizeof(uint16_t));
+    e = getenv("NORD_DYNK"); dynk_mass = 0;
+    if (e && strchr(e, ':')) { sscanf(e, "%f:%d", &dynk_mass, &dynk_min); }
+    for (int i = 0; i < 128; i++) dynk_alpha[i] = 1.0f;
+    e = getenv("NORD_DYNK_ALPHA");
+    if (e) { char *buf = strdup(e), *save = NULL; int i = 0;
+             for (char *t = strtok_r(buf, ",", &save); t && i < 128; t = strtok_r(NULL, ",", &save)) dynk_alpha[i++] = atof(t);
+             free(buf); }
+    rstats_path = getenv("NORD_ROUTER_STATS");
+    if (xp_cap || dynk_mass > 0 || rstats_path) atexit(rev_dump);
+}
+static void rev_dump(void) {
+    if (xp_cap) fprintf(stderr, "[xprefetch] predicted %ld cold experts, %ld used, of %ld cold picks\n",
+                        nord_xp_pred, nord_xp_hit, nord_xp_cold);
+    if (dynk_mass > 0) fprintf(stderr, "[dynk] dropped %ld expert-slots over %ld tokens (avg keep %.2f)\n",
+                               nord_dynk_drop, nord_dynk_tok,
+                               nord_dynk_tok ? 8.0 - (double)nord_dynk_drop / nord_dynk_tok : 0);
+    if (rstats_path && rs_tok) {
+        FILE *f = fopen(rstats_path, "w"); if (!f) return;
+        static const float th[6] = {0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 0.95f};
+        fprintf(f, "tokens %ld\n", rs_tok);
+        for (int i = 0; i < 6; i++) fprintf(f, "mass %.2f avg_keep %.3f\n", th[i], (double)rs_keep[i] / rs_tok);
+        for (int k = 0; k < 16; k++) if (rs_wsum[k]) fprintf(f, "rank %d avg_weight %.4f\n", k, rs_wsum[k] / rs_tok);
+        fclose(f);
+    }
+}
+static void xp_predict(Model *m, int il, int N) {
+    memset(xp_pred, 0, sizeof xp_pred); xp_pred_il = il;
+    if (!xp_cap || !xp_trans || il <= 0 || il >= m->n_layer || il >= 128) return;
+    if (xp_prev_il != il - 1 || xp_prev_n != N) return;
+    Layer *L = &m->L[il]; const int NE = L->router.M; if (NE > 512) return;
+    static int score[512]; memset(score, 0, sizeof(int) * NE);
+    const uint16_t *tr = xp_trans + (size_t)(il - 1) * 512 * 512;
+    for (int t = 0; t < N; t++) for (int k = 0; k < xp_prev_ku; k++) {
+        const uint16_t *row = tr + (size_t)xp_prev[t][k] * 512;
+        for (int e = 0; e < NE; e++) score[e] += row[e];
+    }
+    for (int n = 0; n < xp_cap; n++) {
+        int best = -1, bs = 0;
+        for (int e = 0; e < NE; e++) if (!xp_pred[e] && score[e] > bs && !nord_ptr_in_arena(L->e_gate[e].data)) { bs = score[e]; best = e; }
+        if (best < 0) break;
+        xp_pred[best] = 1; nord_xp_pred++;
+        const Mat *ms[3] = { &L->e_gate[best], &L->e_up[best], &L->e_down[best] };
+        for (int k = 0; k < 3; k++) madvise((void *)ms[k]->data, nvq_blob_bytes(ms[k]), MADV_WILLNEED);
+    }
+}
+static void xp_learn(Model *m, int il, int N, int KU, int sel[MAXT][16]) {
+    if (il >= m->n_layer || il >= 128) { xp_prev_il = -1; return; }
+    if (xp_cap && xp_trans && il > 0 && xp_prev_il == il - 1 && xp_prev_n == N) {
+        uint16_t *tr = xp_trans + (size_t)(il - 1) * 512 * 512;
+        for (int t = 0; t < N; t++) for (int a = 0; a < xp_prev_ku; a++) for (int b = 0; b < KU; b++) {
+            uint16_t *c = &tr[(size_t)xp_prev[t][a] * 512 + sel[t][b]];
+            if (*c < 65535) (*c)++;
+        }
+    }
+    if (xp_cap && xp_pred_il == il) {
+        Layer *L = &m->L[il];
+        for (int t = 0; t < N; t++) for (int k = 0; k < KU; k++)
+            if (!nord_ptr_in_arena(L->e_gate[sel[t][k]].data)) { nord_xp_cold++; if (xp_pred[sel[t][k]]) nord_xp_hit++; }
+    }
+    memcpy(xp_prev, sel, sizeof xp_prev); xp_prev_il = il; xp_prev_n = N; xp_prev_ku = KU;
+}
+
 // NORD_ROUTELOG=FILE: count router picks per (layer, expert) and write them at exit (int L=64, int E=512, then counts) for tools/nvqrank -c
 static unsigned rl_cnt[64][512]; int nord_rl_pause;   // NORD_ROUTELOG_DEC: main pauses counting during prefill
 static void rl_dump(void) { FILE *f = fopen(getenv("NORD_ROUTELOG"), "wb"); if (!f) return; int h[2] = { 64, 512 }; fwrite(h, 4, 2, f); fwrite(rl_cnt, 4, 64 * 512, f); fclose(f); }
@@ -882,6 +967,7 @@ static void ffn_comb_unit(void *vc, int u, int tid) {
 static void layer_ffn(Model *m, int il, int N, const float *x, float *out) {
     Layer *L = &m->L[il];
     const int E = m->n_embd, NE = L->router.M, KU = m->n_expert_used, FF = m->n_ff_exp, FS = m->n_ff_sh;
+    rev_init(); xp_predict(m, il, N);
     double t0 = now_sec();
     // router (f32) + shared gate
     Act af; quant_rows(&W.a_k, mat_act_type(&L->router), x, E, N, E, &af);
@@ -914,6 +1000,20 @@ static void layer_ffn(Model *m, int il, int N, const float *x, float *out) {
         const float *xi = x + (size_t)t * E; float s = 0; for (int i = 0; i < E; i++) s += L->shexp_gate_inp[i] * xi[i];
         shg[t] = sigm(s);
     }
+    if (dynk_mass > 0 || rstats_path) for (int t = 0; t < N; t++) {
+        if (rstats_path) { rs_tok++; static const float th[6] = {0.5f,0.6f,0.7f,0.8f,0.9f,0.95f};
+            for (int i = 0; i < 6; i++) rs_keep[i] += nord_dynk_keep(wsel[t], KU, th[i], 1, 1.0f);
+            for (int k = 0; k < KU && k < 16; k++) rs_wsum[k] += wsel[t][k]; }
+        if (dynk_mass > 0) {
+            int keep = nord_dynk_keep(wsel[t], KU, dynk_mass, dynk_min, il < 128 ? dynk_alpha[il] : 1.0f);
+            if (keep < KU) { double ws = 0; for (int k = 0; k < keep; k++) ws += wsel[t][k];
+                for (int k = 0; k < KU; k++) { wsel[t][k] = k < keep ? (float)(wsel[t][k] / ws) : 0;
+                                               if (k >= keep) sel[t][k] = sel[t][0]; }   // dedup drops the compute, as NORD_ESKIP
+                nord_dynk_drop += KU - keep; }
+            nord_dynk_tok++;
+        }
+    }
+    xp_learn(m, il, N, KU, sel);
     if (rl_on() && !nord_rl_pause) for (int t = 0; t < N; t++) for (int k = 0; k < KU; k++) if (il < 64 && sel[t][k] < 512) rl_cnt[il][sel[t][k]]++;
     double t1 = now_sec(); prof_t[P_ROUTER] += t1 - t0;
     // unique experts and their token lists

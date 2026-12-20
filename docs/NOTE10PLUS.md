@@ -6,7 +6,8 @@ to the 4-expert fast mode, because 4 experts is where the quality goes (see
 [BENCHMARKS.md](BENCHMARKS.md)) — and then squeezing whatever ceiling is above that. Nothing here is
 measured on a real Note10+ yet. The phone has not been bought, so this page is a ready-to-run kit
 plus an honest estimate, and the headline numbers in the README stay Nord numbers until a Note10+
-actually produces some.
+actually produces some. Beyond tuning, the literature-driven prototypes (adaptive draft
+length, cross-layer expert prefetch, labeled dynamic-k) live in [REVOLUTION.md](REVOLUTION.md).
 
 Two profiles, and the difference matters:
 

@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "draft.h"
+#include "adapt.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -35,6 +36,7 @@ typedef struct {
     int R; float *hz, *hg, *h0;   // ring rows, a zero row (row -1), gather scratch (NORD_MAXT rows), row mv0-1 for mt_reset
     int prompt_done;
     int last_nd; float ema, a_lo, a_pth, a_rate;   // adaptive stop (NORD_PTH_ADAPT="pth_hi:ema_lo:rate"): pth -> pth_hi while EMA accept < ema_lo
+    NordAdapt adapt; int adapt_on;   // NORD_ADAPT_DRAFT="cum_min:surv_min:rate" (exact; docs/REVOLUTION.md)
 } MT;
 static float *hrow(MT *x, int r) { return r < 0 ? x->hz : x->H + (size_t)(r % x->R) * x->HE; }
 // the n rows p-1 .. p+n-2 that mtp_forward pairs with tokens p .. p+n-1, contiguous (gathered from the ring)
@@ -51,7 +53,8 @@ static void mt_observe(Drafter *d, const int *t, const float *h, int p, int n) {
     // rows mv-1 .. p+n-1 must fit in the ring: else catch up to p first (every caller passes t = its context + p)
     if (p + n - x->mv + 1 > x->R) mt_catchup(x, t - p, p);
     for (int j = 0; j < n; j++) memcpy(hrow(x, p + j), h + (size_t)j * x->HE, (size_t)x->HE * 4);
-    if (x->last_nd > 0) { float r = (float)(n - 1) / x->last_nd; if (r > 1) r = 1; x->ema += x->a_rate * (r - x->ema); x->last_nd = 0; }
+    if (x->last_nd > 0) { float r = (float)(n - 1) / x->last_nd; if (r > 1) r = 1; x->ema += x->a_rate * (r - x->ema);
+                          if (x->adapt_on) nord_adapt_observe(&x->adapt, n - 1, x->last_nd); x->last_nd = 0; }
 }
 static int mt_draft(Drafter *d, const int *ctx, int len, int K, int *out) {
     MT *x = d->self; Model *m = x->m; const int HE = x->HE, P = len - 1;
@@ -68,14 +71,17 @@ static int mt_draft(Drafter *d, const int *ctx, int len, int K, int *out) {
     int nd = 0; float pth = x->pth;
     if (x->a_rate > 0 && x->ema < x->a_lo) pth = x->a_pth;
     if (pm >= x->pskip) out[nd++] = tok;
-    for (int i = 1; nd && i < x->chain && i < K && (pth <= 0 || pm >= pth); i++)
-    { int t = mtp_forward(m, x->ms, &out[nd - 1], x->hb, 1, P + i, x->hb, 1, &pm); out[nd++] = t; mtp_prof[7]++; }
+    float cum = pm;   // cumulative draft confidence (adaptive stop, exact either way)
+    for (int i = 1; nd && i < x->chain && i < K; i++) {
+        if (x->adapt_on ? !nord_adapt_continue(&x->adapt, nd, pm, cum, pth) : (pth > 0 && pm < pth)) break;
+        int t = mtp_forward(m, x->ms, &out[nd - 1], x->hb, 1, P + i, x->hb, 1, &pm); out[nd++] = t; cum *= pm; mtp_prof[7]++;
+    }
     mtp_prof[6] += now_sec() - tc; x->last_nd = nd;
     d->t_draft += now_sec() - t0; d->n_calls++;
     return nd;
 }
 static void mt_reset(Drafter *d) {
-    MT *x = d->self; x->ema = 1; x->last_nd = 0;
+    MT *x = d->self; x->ema = 1; x->last_nd = 0; if (x->adapt_on) nord_adapt_init(&x->adapt, x->adapt.cum_min, x->adapt.surv_min, x->adapt.rate);
     if (!x->ms0) { x->ms0 = mtp_state_new(x->m, x->max_ctx); state_copy(x->m, x->ms0, x->ms, 1); x->mv0 = x->mv;
                    x->h0 = malloc((size_t)x->HE * 4); memcpy(x->h0, hrow(x, x->mv0 - 1), (size_t)x->HE * 4); }
     else { state_copy(x->m, x->ms, x->ms0, 1); x->mv = x->mv0; if (x->mv0 > 0) memcpy(hrow(x, x->mv0 - 1), x->h0, (size_t)x->HE * 4); }
@@ -84,6 +90,8 @@ Drafter *drafter_mtp(Model *m, int max_ctx, int chain, float pth, float pskip) {
     Drafter *d = calloc(1, sizeof *d); MT *x = calloc(1, sizeof *x);
     x->m = m; x->max_ctx = max_ctx; x->HE = m->hc * m->n_embd; x->chain = chain; x->pth = pth; x->pskip = pskip;
     x->ema = 1; { const char *e = getenv("NORD_PTH_ADAPT"); if (e) sscanf(e, "%f:%f:%f", &x->a_pth, &x->a_lo, &x->a_rate); }
+    { const char *e = getenv("NORD_ADAPT_DRAFT"); float cm = 0.25f, sm = 0.35f, rt = 0.1f;
+      if (e && strcmp(e, "0")) { x->adapt_on = 1; if (strchr(e, ':')) sscanf(e, "%f:%f:%f", &cm, &sm, &rt); nord_adapt_init(&x->adapt, cm, sm, rt); } }
     x->ms = mtp_state_new(m, max_ctx); x->mse = mtp_state_new(m, max_ctx);
     x->R = max_ctx + 1 + NORD_MAXT < MTP_RING ? max_ctx + 1 + NORD_MAXT : MTP_RING;
     x->H = calloc((size_t)x->R * x->HE, 4); x->hz = calloc(x->HE, 4); x->hg = malloc((size_t)NORD_MAXT * x->HE * 4);

@@ -306,3 +306,35 @@ occupied by another resident service, which is why this run is CPU.
 トランシェ12会話（12,082トークン）のhidden dumpをthxで実行中です。
 dump速度は実測1.61 tok/sで、全量は約8.3時間かかるため分割しています。
 合成トレースはoff-policyなので、受理率の改善は冷間始動の目安に過ぎません。
+
+First-tranche results (2026-12-20): 12 conversations dumped at 8 experts,
+12,082 tokens, 198,000,056 bytes, `read_hidden.py` OK. Prefill ran
+1.66-1.90 tok/s per conversation. Held-out offline acceptance (3 convs,
+458 supervised anchors), base head: depth-1 accept 0.806, conditional
+accept [0.806, 0.838, 0.859, 0.863], tokens/pass 3.562. These numbers are
+high because synthetic tool-call XML is predictable; they are not phone
+chat numbers.
+
+LoRA training on thx CPU (RTX 3060 mostly occupied by a resident
+service; torch here is CPU-only anyway), rank 16, 9 train conversations,
+1,475 supervised tokens:
+
+- Depth-1 CE only, lr 1e-3, 3 epochs: depth-1 accept rose to 0.913 but
+  chain acceptance collapsed (depth-2 conditional 0.838 -> 0.620) and
+  tokens/pass fell to 3.19. Training the head's logits without its
+  h_out chain drifts the residual stream the chain feeds on.
+- Depth-1 + sampled depth-2 chain CE (weight 1.0), lr 3e-4: epoch 1
+  tokens/pass 3.618, epoch 2 tokens/pass 3.703 (depth-1 accept 0.867,
+  conditionals [0.867, 0.835, 0.846, 0.818]). That is +4.0% tokens/pass
+  over base on held-out synthetic Pi traces.
+
+Caveats: 3 held-out conversations is small, the corpus is synthetic and
+off-policy, and the merged head has not been requantized to gguf or run
+in the engine. Next steps are the remaining 36 conversations of dumps
+(~6 h at measured rate), requantization, and the on-device sweep gate.
+
+日本語メモ: 第一トランシェ12会話（12,082トークン、約198MB）のdumpと
+検証が完了し、held-out受理率は tokens/pass 3.562→3.703（+4.0%）まで
+改善しました。ただし合成トレース3会話の評価であり、実機・実Piでの
+改善は未検証です。depth-1のみの学習は連鎖受理を壊すため、depth-2
+連鎖項が必須でした。

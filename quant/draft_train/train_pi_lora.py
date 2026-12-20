@@ -41,7 +41,7 @@ def load_dump(dump_dir, cid):
 
 def load_convs(jsonl, dump_dir):
     convs, missing = [], []
-    for line in open(jsonl):
+    for line in open(jsonl, encoding="utf-8"):
         if not line.strip():
             continue
         r = json.loads(line)

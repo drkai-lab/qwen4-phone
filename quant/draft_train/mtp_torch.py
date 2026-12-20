@@ -137,7 +137,7 @@ class LoRALinear(nn.Module):
 
     def __init__(self, weight, rank=0, alpha=32.0):
         super().__init__()
-        self.register_buffer("w", torch.as_tensor(weight, dtype=torch.bfloat16))
+        self.register_buffer("w", torch.as_tensor(weight, dtype=torch.float32))
         self.rank = rank
         if rank:
             out_f, in_f = weight.shape
@@ -146,7 +146,7 @@ class LoRALinear(nn.Module):
             self.scale = alpha / rank
 
     def forward(self, x):
-        y = F.linear(x.to(torch.bfloat16), self.w).float()
+        y = F.linear(x.float(), self.w)
         if self.rank:
             y = y + (x @ self.lora_a.T @ self.lora_b.T) * self.scale
         return y
@@ -195,7 +195,7 @@ class MTPHead(nn.Module):
         for nm, attr in [("ffn_gate_exps", "e_gate"), ("ffn_up_exps", "e_up"),
                          ("ffn_down_exps", "e_down")]:
             arr = T(p + nm + ".weight")  # (NE, out, in)
-            self.register_buffer(attr, torch.as_tensor(arr, dtype=torch.bfloat16))
+            self.register_buffer(attr, torch.as_tensor(arr, dtype=torch.float32))
         self.hc = {}
         for stage in ("attn", "ffn"):
             self.register_buffer(f"hc_{stage}_norm",
@@ -209,7 +209,7 @@ class MTPHead(nn.Module):
         self.head_up = LoRALinear(T(p + "nextn.hc_head_up.weight"))
         aux = np.load(aux_npz)
         self.register_buffer("emb", torch.as_tensor(aux["emb"]))
-        self.register_buffer("draft_out", torch.as_tensor(aux["draft_out"]).to(torch.bfloat16))
+        self.register_buffer("draft_out", torch.as_tensor(aux["draft_out"]).float())
         self.register_buffer("draft_ids",
                              torch.as_tensor(aux["draft_ids"].astype(np.int64)))
         # draft_id -> row, -1 if token not in draft vocab
@@ -276,15 +276,13 @@ class MTPHead(nn.Module):
         wsel, sel = torch.topk(probs, KU, dim=-1)           # [N,KU]
         wsel = wsel / wsel.sum(-1, keepdim=True).clamp(min=6.103515625e-5)
         out = torch.zeros_like(x)
-        # group tokens by expert; small N in training, loop is fine
         for e in range(NE):
             rows, slots = (sel == e).nonzero(as_tuple=True)
             if len(rows) == 0:
                 continue
             xe = x[rows]
-            h = F.silu(F.linear(xe.to(torch.bfloat16), self.e_gate[e]).float()) \
-                * F.linear(xe.to(torch.bfloat16), self.e_up[e]).float()
-            ye = F.linear(h.to(torch.bfloat16), self.e_down[e]).float()
+            h = F.silu(F.linear(xe, self.e_gate[e])) * F.linear(xe, self.e_up[e])
+            ye = F.linear(h, self.e_down[e])
             out.index_add_(0, rows, ye * wsel[rows, slots].unsqueeze(-1))
         shg = torch.sigmoid(x @ self.shexp_gate_inp)
         sh = self.sh_down(F.silu(self.sh_gate(x)) * self.sh_up(x))
@@ -308,7 +306,7 @@ class MTPHead(nn.Module):
             mixed, _ = self.hc_mix(res, self.head_norm,
                                    self.head_down, self.head_up,
                                    has_inject=False)
-            logits = F.linear(mixed.to(torch.bfloat16), self.draft_out).float()
+            logits = F.linear(mixed.float(), self.draft_out)
         return res, logits, kv
 
     def draft_argmax(self, logits):

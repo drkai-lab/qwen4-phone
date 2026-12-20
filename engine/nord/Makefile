@@ -12,7 +12,9 @@ requant: tools/requant.c gguf.c quant.c nord.h
 
 # Galaxy Note10+ (Snapdragon 855 / Exynos 9825): same ISA as the Nord target, but tuned for the big
 # cores that carry decode there (4x A76-class on the SD855 vs 2 on the Nord) instead of the A55s.
-# No -flto: decode is memory-bandwidth bound, and LTO is unverified with the NDK toolchain here.
+# Thin LTO + no-math-errno on top: verify passes at N>=4 are unpack/compute-bound (docs/HISTORY.md),
+# so cross-TU inlining of the small ops is worth having; neither flag changes FP results (no fast-math).
+# Cross-build verified with NDK r27c; the on-device gain is unmeasured until the phone exists.
 android-note10plus: nord-android-note10plus
 nord-android-note10plus: $(SRC) nord.h tables.h draft.h
-	$(ACC) -O3 -march=armv8.2-a+dotprod+fp16 -mtune=cortex-a76 -Wall -Wno-unused-function -DNORD_GPU -I../gpu/third_party/OpenCL-Headers -Wno-deprecated-declarations -o $@.tmp $(SRC) ../gpuoff/gpuoff.c -ldl -lm && mv -f $@.tmp $@   # rename, as nord-host
+	$(ACC) -O3 -flto=thin -fno-math-errno -fno-trapping-math -fomit-frame-pointer -march=armv8.2-a+dotprod+fp16 -mtune=cortex-a76 -Wall -Wno-unused-function -DNORD_GPU -I../gpu/third_party/OpenCL-Headers -Wno-deprecated-declarations -o $@.tmp $(SRC) ../gpuoff/gpuoff.c -ldl -lm && mv -f $@.tmp $@   # rename, as nord-host

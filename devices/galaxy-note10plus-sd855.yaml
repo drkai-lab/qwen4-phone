@@ -26,9 +26,15 @@ cores:   # id max_khz (nominal: 4x Kryo 485 Silver/A55 1.78 GHz, 3x Gold/A76 2.4
   - [7, 2841600]
 skin_sensor: none
 topk: 8
+hot_target: 200   # 11 tok/s target: 8 more hot experts/layer than the Nord's 192, paid for with context
+                  # (nominal RAM: ctx ~10240 instead of ~19456; a tradeoff, see docs/NOTE10PLUS.md)
+draft: 0:10:1:0:0.9   # MTP chain 10, stop below p 0.9 (sweep re-tunes this on the device)
+ffn_par: 1            # parallel MoE epilogue (NORD_FFN_PAR, bit-identical)
+mlock: 1              # lock arena/state in RAM; OneUI + zram must not swap per-token data
 notes:
   - "TEMPLATE: ram_kb is the nominal 12 GB, not a measured MemTotal; probe before use"
   - "TEMPLATE: hugepages/data_free_gb/storage_read_mbs/skin_sensor/cpu_parts/root/android are to-be-probed"
   - "Samsung stock kernels usually reserve no 1 GB hugepage pool; the engine then keeps the arena in normal memory (MADV_HUGEPAGE) - see docs/NOTE10PLUS.md"
   - "OneUI is heavier than the Nord's LineageOS, so the manifest fixed_gb (4.96, Nord-calibrated) may be optimistic; if hot=192 does not fit, set fixed_gb in this profile to the measured value"
-  - "Japanese carrier models SC-01M (docomo) and SCV45 (au) are this Snapdragon variant; carrier bootloader lock may block root entirely"
+  - "Japanese carrier models SC-01M (docomo) and SCV45 (au) are this Snapdragon variant; verify the OEM-unlocking toggle on the unit"
+  - "hot_target 200 trades context for fewer cold-expert flash reads; if OneUI leaves less RAM than nominal, hot/context shrink, topk stays 8"

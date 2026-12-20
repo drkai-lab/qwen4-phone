@@ -35,9 +35,38 @@ done
 swapoff /dev/block/zram0 2>/dev/null
 echo 1 > /proc/sys/vm/swappiness 2>/dev/null
 echo 0 > /proc/sys/kernel/sched_schedstats 2>/dev/null
+# Note10+ (SD855/Exynos 9825) only, Nord unchanged: keep the page cache that holds cold experts and
+# the PLE table instead of letting OneUI's working set evict it between tokens.
+case "$SOC" in *8150*|*9825*|*exynos9825*)
+  echo 50 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null ;;
+esac
+# RA_KB overrides the flash readahead window (default 32, the Nord value) for sweep A/Bs: cold expert
+# blobs are ~0.28 MB per matrix, so a wider window may or may not pay on UFS 3.0.
 for q in /sys/block/sd*/queue /sys/block/mmcblk*/queue; do
-  [ -w "$q/read_ahead_kb" ] && echo 32 > "$q/read_ahead_kb" 2>/dev/null
+  [ -w "$q/read_ahead_kb" ] && echo "${RA_KB:-32}" > "$q/read_ahead_kb" 2>/dev/null
   [ -w "$q/scheduler" ] && echo none > "$q/scheduler" 2>/dev/null
 done
+
+# Optional OneUI debloat (aggressive profile only; NOT run by default): DEBLOAT=1 disables a short
+# list of Samsung/carrier background packages for the current user, DEBLOAT=0 re-enables the same
+# list. Reversible, no uninstall, packages that are absent are skipped. Frees RAM/CPU for hot
+# experts; expect Bixby, Samsung account sync, carrier apps etc. to stop working while disabled.
+# Review the list before first use on a phone that is also a daily driver.
+if [ -n "$DEBLOAT" ]; then
+  for pkg in com.samsung.android.bixby.agent com.samsung.android.bixby.wakeup \
+             com.samsung.android.app.spage com.samsung.android.game.gamehome \
+             com.samsung.android.game.gametools com.samsung.android.voc \
+             com.samsung.android.spay com.samsung.android.spayfw \
+             com.samsung.android.themestore com.samsung.android.themecenter \
+             com.samsung.android.app.tips com.samsung.android.arzone \
+             com.samsung.android.visionintelligence com.samsung.android.mobileservice \
+             com.microsoft.skydrive com.microsoft.office.officehubrow \
+             com.facebook.katana com.facebook.system com.facebook.appmanager \
+             com.netflix.mediaclient com.spotify.music; do
+    if [ "$DEBLOAT" = 1 ]; then pm disable-user --user 0 "$pkg" >/dev/null 2>&1
+    else pm enable --user 0 "$pkg" >/dev/null 2>&1; fi
+  done
+  echo "debloat=$DEBLOAT applied (reverse with DEBLOAT=$([ "$DEBLOAT" = 1 ] && echo 0 || echo 1) sh tune.sh)"
+fi
 
 echo "tuned ($SOC): $(for p in /sys/devices/system/cpu/cpufreq/policy*; do echo "$(basename $p)=$(cat $p/scaling_cur_freq 2>/dev/null)/$(cat $p/scaling_governor 2>/dev/null)"; done | tr '\n' ' ')"

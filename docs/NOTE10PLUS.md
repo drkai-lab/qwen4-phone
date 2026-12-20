@@ -1,10 +1,24 @@
-# Galaxy Note10+ at 8 experts: the plan, and what is not measured yet
+# Galaxy Note10+ at 8 experts: 11 tok/s minimum, then as fast as it goes
 
-The OnePlus Nord runs the full 8 experts at 7.7–8.8 tok/s on code. This branch is about getting a
-Galaxy Note10+ past 10 tok/s without dropping to the 4-expert fast mode, because 4 experts is where
-the quality goes (see [BENCHMARKS.md](BENCHMARKS.md)). Nothing here is measured on a real Note10+ yet.
-The phone has not been bought, so this page is a ready-to-run kit plus an honest estimate, and the
-headline numbers in the README stay Nord numbers until a Note10+ actually produces some.
+The OnePlus Nord runs the full 8 experts at 7.7–8.8 tok/s on code. This branch is about a Galaxy
+Note10+ (Snapdragon 855) holding **at least 11 tok/s minimum** at the same 8 experts — no dropping
+to the 4-expert fast mode, because 4 experts is where the quality goes (see
+[BENCHMARKS.md](BENCHMARKS.md)) — and then squeezing whatever ceiling is above that. Nothing here is
+measured on a real Note10+ yet. The phone has not been bought, so this page is a ready-to-run kit
+plus an honest estimate, and the headline numbers in the README stay Nord numbers until a Note10+
+actually produces some.
+
+Two profiles, and the difference matters:
+
+- **Default** (`devices/galaxy-note10plus-sd855.yaml`): same weights, same 8 experts, quality
+  untouched. It does trade context for speed in one labeled place: 200 hot experts per layer
+  instead of the Nord's 192, which at nominal RAM leaves a ~10k-token context instead of ~19k.
+  If you want the context back, `--ctx 19456` returns hot to ~192 and costs whatever the cold
+  experts cost.
+- **Aggressive** (`devices/galaxy-note10plus-sd855-max.yaml`): never the silent default. Minimum
+  8192-token context, hot experts pushed to 216, and a `fixed_gb` that *assumes* a debloated OneUI
+  (`DEBLOAT=1 sh tune.sh`, reversible). If that assumption is wrong the arena does not fit and the
+  engine OOMs — measure MemAvailable first and raise `fixed_gb` to the truth.
 
 ## Which Note10+ to buy
 
@@ -29,104 +43,177 @@ still worth saying out loud before the first flash.
 The Exynos 9825 variant (SM-N975F) has a profile template here too, as a secondary target. Its
 Mongoose M4 big cores run hot under sustained load, so the Snapdragon is the primary bet.
 
-## Why 10 tok/s looks reachable (estimate, not a measurement)
+## Where the time actually goes (Nord evidence)
 
-Start from the Nord at 8 experts: 7.7–8.8 tok/s on code, 192 hot experts per layer, decode pinned to
-2 big cores and 4 little ones. Per token the router picks 8 experts in each of 40 layers, so about
-270 MB of expert weights are read, plus the dense part. At 8 tok/s that is a little over 2 GB/s of
-expert traffic, well under what either phone's memory can stream. Decode here is not purely
-bandwidth-bound; core speed, how the work splits across big and little cores, and cold experts coming
-off flash all matter. At 192 hot, roughly 19 MB per token still comes from flash, which on the Nord's
-UFS 2.1 (827 MB/s measured) is around 23 ms of the ~125 ms a token takes.
+Upstream profiling (r9, code, ~120 ms/token at 4 experts) splits decode as: dense matrices ~40%,
+routed experts ~38%, GDN/attention ~9%, MTP drafting ~9%. Two facts from the upstream logs shape
+everything below:
 
-Against that, the Snapdragon 855 Note10+ brings:
+- **Verify passes are unpack/compute-bound, not byte-bound.** "The phone is unpack-bound, not
+  byte-bound" (ROADMAP, 13 Dec); N=1 reads ~1.8 GB in 177 ms but N=8 takes 541 ms, so from about
+  N=4 the arithmetic, not DRAM, is the wall. The SD855's paper 2× memory bandwidth therefore does
+  *not* double anything; its 4 big cores against the Nord's 2 are the real lever.
+- **Cold experts are a minority cost at 192 hot.** 19 MB/token upper bound from flash at 192 hot
+  (BENCHMARKS.md), page faults 0.5–1.3/token in the cold A/B log, and `NORD_COLDLAST` on/off moved
+  speed by ~0–1%. UFS 3.0 helps, but it is not where 11 tok/s is won or lost.
+- **Drafting depth is worth real percent.** MTP-7 pth 0.9 vs MTP-3: code 9.21 vs 9.05, chat t3
+  7.57 vs 6.45 (cfg_gate log). The manifest ships chain 10 / pth 0.9; whether 7, 10 or 12 is right
+  on 4 big cores is a sweep question, and drafting is exact speculative decoding, so it can only
+  change speed, never answers.
 
-- **Twice the big cores.** 1×2.84 GHz + 3×2.42 GHz Kryo 485 (A76-class) against the Nord's
-  2.4 + 2.2 GHz pair, so decode threads sit on 4 big + 2 little instead of 2 big + 4 little.
-  `phone/mkargs.py` already picks cores fastest-first, so the SD855 profile emits `7,4,5,6,0,1`
-  with no code change.
-- **Twice the memory bandwidth on paper.** LPDDR4X at 34.1 GB/s theoretical against the Nord's
-  17 GB/s. Decode will not use all of that, but the headroom is real.
-- **Faster flash.** UFS 3.0 against UFS 2.1, so the cold-expert reads that cost ~23 ms/token on the
-  Nord should roughly halve, if the probe's storage number confirms it.
+## The estimate, with the arithmetic shown
 
-Scaling the Nord's 7.7–8.8 by a cautious 1.25–1.45× for those three together gives roughly
-**9.6–12.8 tok/s, centred near 11**. That clears 10 on paper and does not guarantee it on glass.
-The sweep below exists because the honest answer is "measure it", and the acceptance bar is the
-*minimum* over runs, not the mean: min ≥ 10 tok/s on the gate code prompts, 256 tokens, 3 runs,
-with the engine log showing `experts 8/256`.
+Acceptance is the **minimum** over gate code prompts × 3 runs at 256 tokens, engine log showing
+`experts 8/256`. The Nord's 8-expert range is 7.7–8.8, so 11 minimum needs **1.43× the Nord's
+worst prompt** (1.25× its best). That is a bigger ask than the mean suggests.
+
+Scaling, piece by piece:
+
+- Big-core compute: Nord decode sits on 2×A76 (2.4/2.2 GHz) + 4×A55; SD855 on 4×A76
+  (2.84 + 3×2.42 GHz) + 2×A55. Counting an A55 at roughly 0.4 of an A76 per GHz, aggregate decode
+  throughput scales by about **1.5–1.7×** before thermals.
+- Memory bandwidth 34.1 vs 17 GB/s theoretical: worth maybe **1.05–1.15×** on the parts that are
+  byte-bound (dense streaming at small N, head), nothing on the unpack-bound parts.
+- UFS 3.0 vs 2.1 on cold experts: halves a cost that is ~5–15% of token time at 192–200 hot, so
+  **1.02–1.05×**.
+- The levers added on this branch (parallel MoE epilogue, hot 200, draft re-tune, thin LTO,
+  mlock/page-cache retention): **1.02–1.06×** combined, each individually small and unmeasured.
+- Against that: sustained thermals in a 2019 glass phone, no 1 GB hugepages, OneUI's RAM and
+  background load. Budget **0.85–0.95×** until measured.
+
+Multiplying the middles: 8.25 (Nord mid) × 1.6 × 1.1 × 1.03 × 1.04 × 0.9 ≈ **14** is the optimistic
+arithmetic, and it is too optimistic — the factors overlap (compute and bandwidth are the same
+milliseconds counted twice). Discounting for overlap, the honest range is **10.0–13.2 tok/s,
+centred near 11.5**, with the *minimum* over prompts/runs sitting below the centre. So: 11 minimum
+is plausible, not assured. What must go right: the big cores sustain near their clocks for minutes
+(cooler, screen off, radios off), 200 hot experts actually fit next to OneUI, and the draft chain
+accepts on code the way it does on the Nord. If the phone lands at 10.0–10.9 minimum, the next
+levers in order are the aggressive profile, external cooling, and only then anything that touches
+quality — which this branch does not do silently.
 
 ## What could break it
 
-- **Heat.** A glass sandwich from 2019, four big cores pinned at performance governor. The sweep
-  pauses above 42 °C skin and stops above 46 °C, same as the existing gate, and records start/end
-  temperature and cluster frequency so throttling is visible rather than guessed at.
-- **No 1 GB hugepages.** The Nord reserves a pool of 1 GB pages at boot and the engine keeps most of
-  its ~8 GB arena there. Samsung stock kernels generally reserve no such pool. The engine already
-  handles that: it falls back to normal memory with `MADV_HUGEPAGE` and logs the split
-  (`arena: need … GB, hugetlb 1G pages 0 GB, normal … GB`). What that costs in TLB misses on random
-  expert access is unknown until measured; it is one of the first lines to read in the log.
-- **OneUI's RAM appetite.** `fixed_gb` in the pack manifest (4.96 GB for the pack's fixed part plus
-  Android) was calibrated on the Nord's LineageOS. OneUI is heavier, so 192 hot experts may not fit
-  the same way. `mkargs.py` now accepts a `fixed_gb:` override in the device profile; measure
-  MemAvailable with the server up, set it, and let hot experts or context give way — not topk.
+- **Heat.** Four big cores at performance governor in a glass sandwich. The sweep pauses above
+  42 °C skin and stops above 46 °C, same as the existing gate, and records start/end temperature
+  and cluster frequency so throttling is visible rather than guessed at. For sustained serving:
+  clip-on cooler or a fan, case off, screen off (`chat.sh server`), and charge-limit/bypass if the
+  firmware offers it — charging heat is decode heat. `tune.sh` never touches thermal protection;
+  cooling is physical, not a sysfs write.
+- **No 1 GB hugepages.** The Nord reserves a pool at boot (custom kernel) and the engine keeps most
+  of its ~8 GB arena there. Samsung stock kernels reserve no such pool. The engine falls back to
+  normal memory with `MADV_HUGEPAGE` and logs the split (`arena: need … GB, hugetlb 1G pages 0 GB,
+  normal … GB`). TLB cost on random expert access is unknown until measured; first log line to read.
+- **OneUI's RAM appetite.** `fixed_gb` (4.96) was calibrated on the Nord's LineageOS. OneUI is
+  heavier, so 200 hot may not fit the same way. Measure MemAvailable with the server up, set
+  `fixed_gb:` in the profile to the truth, and let hot experts or context give way — not topk.
 - **A locked unit.** See the buying list. An SM-N975U looks identical and cannot be rooted.
-- **The manifest's quiet 4.** `pack/manifest.json` ships `NORD_TOPK=4` in its env even though the
-  README calls 8 the default. The Note10+ profiles carry `topk: 8` and `mkargs.py` lets the profile
-  (or `--topk`) override the manifest, printing a comment in `engine.args` when it does, so the fast
-  mode cannot sneak back in.
+- **The manifest's quiet 4.** `pack/manifest.json` ships `NORD_TOPK=4` even though the README
+  calls 8 the default. The Note10+ profiles carry `topk: 8` and `mkargs.py` lets the profile (or
+  `--topk`) override the manifest, commenting in `engine.args` when it does.
+- **A stale draft.cfg.** The server re-reads `/data/local/tmp/chat/draft.cfg` per request, silently
+  overriding `engine.args`' SWEEP line (this bit upstream once: MTP-3 ran for hours). The sweep
+  writes draft.cfg explicitly for every config and leaves the winner in place.
+
+## Levers, ranked
+
+Expected gains are estimates from the Nord evidence above, not measurements. "Implemented" means
+code/config on this branch; "sweep" means the knob exists and the sweep A/Bs it on the device.
+
+| Lever | Expected | Evidence | Risk | State |
+|---|---|---|---|---|
+| 4 big cores in decode set (`7,4,5,6,0,1`, all-8, big-only A/B) | the 1.5–1.7× core scaling | unpack-bound verify, HISTORY/ROADMAP | heat | sweep stage 1 |
+| MTP draft chain/pth re-tune (7/10/12, pth 0.8/0.9) | 0–4% | cfg_gate: MTP-7/0.9 vs MTP-3 +2% code, +17% chat | none (exact decoding) | sweep stage 3, `--draft` in mkargs |
+| Parallel MoE epilogue (`NORD_FFN_PAR`) | 1–3% | swiglu+quant+combine were single-threaded between pooled matmuls, 40 layers/pass | pool overhead on small N; bit-identical | implemented, default on in SD855 profile, A/B in sweep |
+| Hot 192→200 (ctx 19k→10k) / 208 / 224 | 0–2% | 19 MB/token cold at 192; hot-count table in BENCHMARKS | context tradeoff, RAM fit | default 200, sweep stage 2 |
+| Thin LTO + `-fno-math-errno`, `-mtune=cortex-a76` | 0–2% | cross-TU inlining of small ops; no FP change | build-only, verified cross-compile | implemented (android-note10plus target) |
+| mlock arena/state + vfs_cache_pressure 50 (SD855/Exynos only) | 0–2%, mostly tail | zram/page-cache eviction under OneUI | RAM pressure if budget wrong | implemented (profile `mlock: 1`, tune.sh) |
+| Work-unit granularity `NORD_MINU` 1/2/3, `NORD_HCCH` 32/64 | 0–2% | A55 tail effects; hcch log ~flat on Nord | none | sweep stages 4–5 |
+| Pool spin `NORD_SPIN` 20k vs 200k | −1–1%, heat | idle little cores burning yield loops | wake latency | sweep stage 5 |
+| SCHED_FIFO decode threads (`NORD_RT_PRIO=10`) | 0–2% under OneUI load | background preemption mid-pass | starving feeder daemons; needs root | sweep stage 5 (rooted only) |
+| Flash readahead 128 KB (`RA_KB`) | 0–1% | cold blobs ~0.28 MB/matrix, MADV_RANDOM+WILLNEED already | wasted reads | sweep stage 5 (rooted only) |
+| Bench conditions: screen off, airplane, USB forward | cleaner numbers, small real gain | radios/display heat + interrupts | none | sweep `--airplane` |
+| OneUI debloat (`DEBLOAT=1`, reversible list) | RAM for hot 216 in max profile | OneUI background load | Bixby/pay/sync stop working | aggressive profile only |
+| Kernel NEON/dotprod rewrite | ~0 | kernels already lane-sdot, tiled, prefetched; NVQ2 batched in nvqb | regression risk for no gain | evaluated, not done |
+| io_uring / O_DIRECT expert streaming | ~0 | cold reads are page-cache faults via WILLNEED, 0.5–1.3 majflt/token; O_DIRECT would bypass the cache that makes them cheap | complexity | evaluated, not done |
+| GPU/DSP offload | negative on Nord | Adreno 620: 8.97 vs 9.46; Hexagon v66: no gain (shared DRAM) | — | closed upstream; Adreno 640 retest only if CPU path stalls |
+| Custom kernel / OC / UV | unknown | see below | brick, instability, heat | research only |
+
+## Custom kernel, overclock, undervolt: research notes
+
+Checked 2026-12-20. There is **no maintained Snapdragon-855 Note10+ kernel with CPU overclock or
+undervolt**, and nothing at all for the Japanese SCV45/SC-01M specifically:
+
+- BeastMode vR90 (XDA) targets the SM-N9750, is Android-10-only, last released 2020-02-15, and its
+  overclock is GPU-only (800 MHz) — the GPU is not in this engine's path. Flashing a 2020 kernel
+  onto current JP firmware is a brick risk for zero decode gain.
+- The actively developed Note10+ kernels (e.g. WeiBoKernel) are Exynos-only and EOL.
+- Building our own from Samsung's SCV45 source is theoretically possible and is the only route to
+  the one kernel feature that might matter here — a 1 GB hugepage pool like the Nord's custom
+  kernel — but it is a large, risky project (source availability for the exact JP build, vbmeta,
+  module signing) for an unmeasured TLB gain. It stays a research lead, behind measuring the
+  stock-kernel number first. CPU OC on top of that would fight the thermal wall that already
+  decides sustained speed; undervolt is the more plausible direction if a custom kernel ever
+  happens, because it buys sustained clocks, not peak.
 
 ## First day, in order
 
 1. **Probe.** USB debugging on, then `probe/probe.sh`. Replace the template profile
-   (`devices/galaxy-note10plus-sd855.yaml`) with the probed one, keeping its `topk: 8` line. Check
-   `isa` includes dotprod, note `ram_kb`, `hugepages`, `storage_read_mbs` and the skin sensor.
+   (`devices/galaxy-note10plus-sd855.yaml`) with the probed one, keeping its `topk: 8`,
+   `hot_target`, `draft`, `ffn_par` and `mlock` lines. Check `isa` includes dotprod, note
+   `ram_kb`, `hugepages`, `storage_read_mbs` and the skin sensor.
 2. **Unlock and root.** Confirm the OEM-unlocking toggle, unlock (this wipes), then Odin + Magisk
    with a boot image patched from the *exact* firmware build on the phone. Mismatched builds are
    how these phones bootloop; match the build number first, flash second.
 3. **Fetch the pack** (`pack/fetch.sh`, about 24 GB, sha256 checked) — not before the phone exists.
-4. **Push.** `phone/push.sh devices/galaxy-note10plus-sd855.yaml <pack dir>`, then replace the pack's
-   engine binary with the Note10+ build (`make -C engine/nord android-note10plus`, tuned for
-   cortex-a76 instead of the Nord's cortex-a55) and check the top of `engine.args`: 192 hot,
-   cores `7,4,5,6,0,1`, `export NORD_TOPK=8`.
-5. **Tune.** `adb shell su -c 'sh /data/local/tmp/nord/tune.sh'`. It now detects clusters instead of
-   assuming the Nord: performance governor on every cpufreq policy, core_ctl `min_cpus` set to each
-   cluster's size (4+4 on the SD855), Qualcomm/Samsung devfreq nodes guarded, zram swap off. It
-   never touches thermal protection.
-6. **Sweep.** `gate/note10plus_sweep.sh devices/galaxy-note10plus-sd855.yaml`. In order: core sets
-   (`7,4,5,6,0,1` vs all 8 screen-off vs big-only `7,4,5,6`), then hot 208/224 if RAM allows
-   (each +16 hot is +0.54 GB; `mkargs.py` warns in the file if a forced value busts the budget),
-   then `NORD_MINU` 1/2/3 for work-unit granularity. Each stage keeps the previous winner.
-   `--quick` screens with one prompt; the acceptance run is the full pass.
-7. **Accept or iterate.** Best config's minimum ≥ 10 tok/s at 8 experts: done, write the numbers
-   into the profile notes and only then into the README. Below that, the log lines to read first are
-   the arena split (hugepages), MemAvailable (OneUI), and the sweep's frequency columns (throttling).
+4. **Push.** `phone/push.sh devices/galaxy-note10plus-sd855.yaml <pack dir>`, then replace the
+   pack's engine binary with the Note10+ build (`make -C engine/nord android-note10plus`) and check
+   the top of `engine.args`: 200 hot, cores `7,4,5,6,0,1`, `export NORD_TOPK=8`,
+   `NORD_FFN_PAR=1`, `NORD_MLOCK=1`.
+5. **Tune.** `adb shell su -c 'sh /data/local/tmp/nord/tune.sh'`. Cluster-generic: performance
+   governor on every cpufreq policy, core_ctl `min_cpus` = cluster size (4+4 on SD855), devfreq
+   guarded, zram swap off, page-cache retention on SD855/Exynos. It never touches thermal
+   protection, and debloat stays off unless `DEBLOAT=1` is passed explicitly.
+6. **Sweep.** `gate/note10plus_sweep.sh devices/galaxy-note10plus-sd855.yaml --airplane` (USB adb).
+   Stages: core sets → hot 208/224 → draft chain/pth → `NORD_MINU` → single-knob A/Bs (FFN_PAR,
+   HCCH, spin, SCHED_FIFO, readahead), each stage keeping the previous winner, every knob recorded
+   in `results.tsv`. `--quick` screens first; the acceptance run is the full pass.
+7. **Accept or iterate.** Best config's minimum ≥ 11 tok/s at 8 experts: done, write the numbers
+   into the profile notes and only then into the README. Between 10 and 11: try the aggressive
+   profile and external cooling before anything else. Below 10, read the arena split (hugepages),
+   MemAvailable (OneUI) and the sweep's frequency columns (throttling) first.
 
-Root is the default plan because it buys the governor pin, swap off, core_ctl control and memory
-pinning. If curiosity strikes before the wipe, `gate/note10plus_sweep.sh --unrooted` runs the same
-sweep over plain adb with none of that; treat it as a diagnostic floor, not the target config. As a
-rule of thumb: unrooted min already ≥10 means root is optional polish, 8–10 means root tuning is
-exactly the lever, and far below 8 means something else is wrong and worth understanding before
-wiping anything.
+Root is the default plan because it buys the governor pin, swap off, core_ctl control, mlock and
+SCHED_FIFO. If curiosity strikes before the wipe, `gate/note10plus_sweep.sh --unrooted` runs the
+same sweep over plain adb; treat it as a diagnostic floor. Rule of thumb: unrooted min already
+≥11 means root is polish, 9–11 means root tuning is exactly the lever, far below 9 means something
+else is wrong and worth understanding before wiping anything.
 
 ---
 
 ## 日本語メモ
 
-OnePlus Nord は 8 expert でコード生成 7.7–8.8 tok/s。このブランチは Galaxy Note10+ で 4 expert の
-高速モードに落とさず 10 tok/s を超えるための準備で、実機はまだ入手前なので、ここにある数字は
-すべて見積もりです。買うのは Snapdragon 855 版のうちブートローダー解除できるものだけ
-（日本版 SC-01M / SCV45、香港・中国版 SM-N9750）。米国版 SM-N975U/U1 は解除できず root が取れない
-ので避けてください。支払う前に OEM ロック解除トグルが存在するか実機で確認を。12GB/256GB、
-空き 30GB 以上、2019 年の端末なのでバッテリーの膨らみと劣化も確認してください。解除は初期化と
-Knox の恒久トリップを伴います（本プロジェクトでは了承済み）。
+OnePlus Nord は 8 expert でコード生成 7.7–8.8 tok/s。このブランチの目標は Galaxy Note10+
+（Snapdragon 855）で 8 expert のまま **最小 11 tok/s 以上**、その上で可能な限りの上限を狙うことです。
+実機はまだ入手前なので、ここにある数字はすべて見積もりです。合否は平均ではなく最小値
+（gate コードプロンプト 256 トークン×3 回、エンジンログに `experts 8/256`）で判定します。
+11 は Nord の最悪プロンプト比 1.43 倍で、見積もりは 10.0–13.2 tok/s、中心約 11.5。
+「届く可能性は高いが保証はない」が正直なところです。
 
-見積もりの根拠は、big コアが 2→4 個、メモリ帯域が理論値で約 2 倍、UFS 3.0 で cold expert の
-読み出しが速くなること。Nord の実測に 1.25–1.45 倍を掛けて 9.6–12.8 tok/s、中心は約 11。
-ただし発熱、Samsung 純正カーネルに 1GB hugepage が無いこと、OneUI のメモリ使用量で崩れる可能性が
-あります。合否は平均ではなく最小値で、gate のコードプロンプト 256 トークン×3 回、エンジンログに
-`experts 8/256` が出ていることが条件です。
+買うのは Snapdragon 855 版のうちブートローダー解除できるものだけ（日本版 SC-01M / SCV45、
+香港・中国版 SM-N9750）。米国版 SM-N975U/U1 は解除できず root が取れないので避けてください。
+支払う前に OEM ロック解除トグルが存在するか実機で確認を。12GB/256GB、空き 30GB 以上、
+2019 年の端末なのでバッテリーの膨らみと劣化も確認してください。解除は初期化と Knox の恒久
+トリップを伴います（本プロジェクトでは了承済み）。
+
+プロファイルは2つあります。既定（`galaxy-note10plus-sd855.yaml`）は品質そのまま、ただし
+hot expert 200 個の代償としてコンテキストが約10kトークンになる点だけ明示のトレードオフです。
+攻め（`galaxy-note10plus-sd855-max.yaml`）はコンテキスト最小 8192・hot 216・debloat 前提で、
+既定にはしません。おすすめは、まず既定プロファイルで sweep を回し、11 に届かなければ攻めと
+外部冷却を試す順序です。
+
+カスタムカーネル／OC／UV は調査のみで、SCV45 向けの維持されているものは存在しませんでした
+（SM-N9750 向け BeastMode は Android 10 専用・2020 年で停止・GPU OC のみ）。焼き込みはしません。
 
 初日の手順は probe → 解除・root（Odin + Magisk、ファームウェアのビルド番号を必ず一致させる）→
-パック取得 → `topk: 8` 入りプロファイルで push → tune.sh → `gate/note10plus_sweep.sh` の順。
-root が既定で、未 root の `--unrooted` スイープは診断用の下限測定です。
+パック取得 → `topk: 8` 入りプロファイルで push → tune.sh → `gate/note10plus_sweep.sh --airplane`
+の順。root が既定で、未 root の `--unrooted` スイープは診断用の下限測定です。

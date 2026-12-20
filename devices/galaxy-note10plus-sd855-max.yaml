@@ -1,0 +1,44 @@
+# AGGRESSIVE optional profile (not the default): every tradeoff is labeled in docs/NOTE10PLUS.md.
+# Same weights, same topk 8; smaller context, assumed debloated OneUI, more hot experts.
+# TEMPLATE, not a probe result: Galaxy Note10+ (Snapdragon 855 variant, e.g. SM-N975U, SC-01M, SCV45).
+# Replace every to-be-probed field by running probe/probe.sh on the real phone before trusting any number here.
+# ram_kb and the core clocks below are nominal datasheet values, NOT measured on a device.
+id: galaxy-note10plus-sd855-max
+model: <to-be-probed>
+soc: SM8150
+android: <to-be-probed>
+adb_serial: <your-serial>
+wifi_ip: <phone-ip>
+tailscale_ip: none
+root: unknown
+ram_kb: 11718750
+hugepages: {total: 0, size_kb: 0}
+data_free_gb: 0
+storage_read_mbs: unknown
+isa: armv8.2-a+dotprod+fp16
+cpu_parts: []
+cores:   # id max_khz (nominal: 4x Kryo 485 Silver/A55 1.78 GHz, 3x Gold/A76 2.42 GHz, 1x Prime/A76 2.84 GHz)
+  - [0, 1785600]
+  - [1, 1785600]
+  - [2, 1785600]
+  - [3, 1785600]
+  - [4, 2419200]
+  - [5, 2419200]
+  - [6, 2419200]
+  - [7, 2841600]
+skin_sensor: none
+topk: 8
+hot_target: 224   # aggressive: as many hot experts as the (assumed, debloated) budget allows
+ctx: 8192         # TRADEOFF: minimum context, RAM goes to hot experts instead
+fixed_gb: 4.3     # ASSUMPTION: OneUI debloated (tune.sh DEBLOAT=1) + server mode; measure MemAvailable
+                  # and raise this if the arena does not fit -- an optimistic fixed_gb OOMs, it does not speed up
+draft: 0:10:1:0:0.9   # MTP chain 10, stop below p 0.9 (sweep re-tunes this on the device)
+ffn_par: 1            # parallel MoE epilogue (NORD_FFN_PAR, bit-identical)
+mlock: 1              # lock arena/state in RAM; OneUI + zram must not swap per-token data
+notes:
+  - "TEMPLATE: ram_kb is the nominal 12 GB, not a measured MemTotal; probe before use"
+  - "TEMPLATE: hugepages/data_free_gb/storage_read_mbs/skin_sensor/cpu_parts/root/android are to-be-probed"
+  - "Samsung stock kernels usually reserve no 1 GB hugepage pool; the engine then keeps the arena in normal memory (MADV_HUGEPAGE) - see docs/NOTE10PLUS.md"
+  - "OneUI is heavier than the Nord's LineageOS, so the manifest fixed_gb (4.96, Nord-calibrated) may be optimistic; if hot=192 does not fit, set fixed_gb in this profile to the measured value"
+  - "Japanese carrier models SC-01M (docomo) and SCV45 (au) are this Snapdragon variant; verify the OEM-unlocking toggle on the unit"
+  - "hot_target 200 trades context for fewer cold-expert flash reads; if OneUI leaves less RAM than nominal, hot/context shrink, topk stays 8"

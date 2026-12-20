@@ -5,6 +5,7 @@
 #include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 
 double now_sec(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
@@ -16,7 +17,14 @@ int pool_wide;
 static pool_fn cur_fn; static void *cur_ctx; static int cur_n;
 
 static int cpu_isolated(int c);
-static void pin(int cpu) { if (cpu < 0) return; cpu_set_t s; CPU_ZERO(&s); CPU_SET(cpu, &s); sched_setaffinity(0, sizeof s, &s); }
+static void pin(int cpu) {
+    if (cpu >= 0) { cpu_set_t s; CPU_ZERO(&s); CPU_SET(cpu, &s); sched_setaffinity(0, sizeof s, &s); }
+    // NORD_RT_PRIO=1..99: SCHED_FIFO for decode threads, so OneUI background work cannot preempt a
+    // verify pass mid-layer. Opt-in (needs root/CAP_SYS_NICE; failure is silent), sweep it: a spinning
+    // RT thread can also starve the very daemons that feed it.
+    static int rt = -1; if (rt < 0) rt = getenv("NORD_RT_PRIO") ? atoi(getenv("NORD_RT_PRIO")) : 0;
+    if (rt > 0) { struct sched_param sp = { rt > 99 ? 99 : rt }; sched_setscheduler(0, SCHED_FIFO, &sp); }
+}
 
 static inline void cpu_relax(void) {
 #if defined(__aarch64__)
@@ -37,11 +45,14 @@ static void work(int tid) {
 static void *worker(void *arg) {
     int tid = (int)(intptr_t)arg; pin(cpu_of[tid]);
     int seen = 0;
+    // NORD_SPIN: yields before a worker sleeps between pool runs (default 200000, the Nord tuning).
+    // Fewer spins = less heat/bandwidth burned by idle little cores, more wake latency; sweep it.
+    static long spin_max = -1; if (spin_max < 0) spin_max = getenv("NORD_SPIN") ? atol(getenv("NORD_SPIN")) : 200000;
     for (;;) {
         int g;
         // spin while work is arriving back-to-back (decode), back off to short sleeps when idle (serve mode between messages)
         for (long spins = 0; (g = atomic_load_explicit(&gen, memory_order_acquire)) == seen; spins++) {
-            if (spins < 200000) cpu_relax(); else { struct timespec ts = { 0, 200000 }; nanosleep(&ts, NULL); }
+            if (spins < spin_max) cpu_relax(); else { struct timespec ts = { 0, 200000 }; nanosleep(&ts, NULL); }
         }
         seen = g;
         work(tid);

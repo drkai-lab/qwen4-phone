@@ -23,13 +23,30 @@ check('nord topk from manifest', 'export NORD_TOPK=4' in out and 'overriding' no
 check('nord prefill ui cores', 'export NORD_PREFILL_CPUS=4,5' in out, out)
 
 # Note10+ templates: profile topk=8 must beat the manifest's 4, never silently inherit the fast mode
-for prof, cpus in [('galaxy-note10plus-sd855.yaml', '7,4,5,6,0,1'),
-                   ('galaxy-note10plus-exynos9825.yaml', '6,7,4,5,0,1')]:
+for prof, cpus, hot in [('galaxy-note10plus-sd855.yaml', '7,4,5,6,0,1', 200),
+                        ('galaxy-note10plus-exynos9825.yaml', '6,7,4,5,0,1', 192)]:
     rc, out, _ = run(prof)
     check(prof + ' rc', rc == 0)
     check(prof + ' topk=8', 'export NORD_TOPK=8' in out and 'overriding the pack manifest' in out, out)
     check(prof + ' cpus', f'--cpus {cpus}' in out, out)
-    check(prof + ' hot=192', '--nvq-hot 192' in out, out)
+    check(prof + f' hot={hot}', f'--nvq-hot {hot}' in out, out)
+
+# SD855 default profile: hot 200 paid with context, draft + ffn_par + mlock exported
+rc, out, _ = run('galaxy-note10plus-sd855.yaml')
+check('sd855 ctx tradeoff', 'CTX=10240' in out, out)
+check('sd855 draft from profile', 'SWEEP="0:10:1:0:0.9"' in out and 'profile draft' in out, out)
+check('sd855 ffn_par+mlock', 'export NORD_FFN_PAR=1' in out and 'export NORD_MLOCK=1' in out, out)
+check('nord no ffn_par/mlock', 'NORD_FFN_PAR' not in run('nord.yaml')[1] and 'NORD_MLOCK' not in run('nord.yaml')[1])
+
+# aggressive max profile: labeled tradeoffs, still topk 8, never the default
+rc, out, _ = run('galaxy-note10plus-sd855-max.yaml')
+check('max profile hot/ctx/topk', '--nvq-hot 216' in out and 'CTX=8192' in out and 'export NORD_TOPK=8' in out, out)
+
+# --draft beats profile and manifest; bad draft rejected
+rc, out, _ = run('galaxy-note10plus-sd855.yaml', '--draft', '0:7:1:0:0.9')
+check('--draft override', 'SWEEP="0:7:1:0:0.9"' in out and '(--draft)' in out, out)
+rc, _, err = run('galaxy-note10plus-sd855.yaml', '--draft', 'banana')
+check('bad draft rejected', rc != 0, err)
 
 # --topk beats the profile, and beats the manifest on the Nord too
 rc, out, _ = run('galaxy-note10plus-sd855.yaml', '--topk', '4')

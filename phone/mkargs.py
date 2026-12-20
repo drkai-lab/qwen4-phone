@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Write the phone's engine.args from its device profile and the model pack manifest.
-usage: phone/mkargs.py devices/<id>.yaml [pack/manifest.json] [--ctx N] [--topk N] [--hot N] [--cpus a,b,c] > engine.args
+usage: phone/mkargs.py devices/<id>.yaml [pack/manifest.json] [--ctx N] [--topk N] [--hot N] [--cpus a,b,c] [--draft K:mtpk:ngmin:pskip:pth] > engine.args
 
 What depends on the phone, and how it is chosen:
 - RAM left after the fixed part of the pack and Android (fixed_gb, measured on the OnePlus Nord; a profile may
@@ -13,7 +13,7 @@ What depends on the phone, and how it is chosen:
   - context (--ctx, CTX): every byte left after the hot experts, at ctx_bytes_per_token, up to the model's ctx_max
     (Qwen4: 1M tokens), at least ctx_min. A full conversation touches all of it, so it is budgeted in full.
   --ctx N picks the context instead and gives the hot experts what is left: a longer context costs speed, a shorter
-  one buys it back.
+  one buys it back. A profile 'ctx:' line does the same when --ctx is absent (the aggressive max profile).
 - experts per token (NORD_TOPK): --topk wins, then the profile's 'topk:' line, then the pack manifest's env.
   The manifest currently ships NORD_TOPK=4 (the fast mode) even though the README calls 8 the default, so a
   profile that wants 8 must say so itself (the Galaxy Note10+ templates do); when the chosen value differs from
@@ -22,6 +22,12 @@ What depends on the phone, and how it is chosen:
   phone's UI (on the Nord that is 7,6,0,1,2,3) and join only the prompt prefill (NORD_PREFILL_CPUS, 4,5 on the Nord).
   --cpus a,b,c pins decode to exactly those cores instead (bench sweeps, e.g. all 8 cores screen-off, or big cores
   only); every core not listed joins the prefill.
+- drafting (SWEEP): --draft wins, then the profile's 'draft:' line, then the manifest draft. Format
+  K:mtpk:ngmin:pskip:pth (MTP chain length and stop probability are the speed knobs; drafting is exact
+  speculative decoding, so it changes speed, never answers). Note the server re-reads draft.cfg per
+  request when that file exists, so a stale draft.cfg silently overrides this line (docs/HISTORY.md).
+- profile 'ffn_par: 1' exports NORD_FFN_PAR=1 (parallel MoE epilogue, bit-identical; SD855 profile);
+  'mlock: 1' exports NORD_MLOCK=1 (lock anonymous arena/state so zram never swaps per-token data).
 """
 import json, os, re, sys
 
@@ -48,11 +54,13 @@ def main():
     topk = opt(argv, '--topk'); topk = int(topk) if topk is not None else None
     hot_forced = opt(argv, '--hot'); hot_forced = int(hot_forced) if hot_forced is not None else None
     cpus_forced = opt(argv, '--cpus')
+    draft_forced = opt(argv, '--draft')
     if not argv: sys.exit(__doc__.splitlines()[1])
     prof = yaml_min(argv[0])
     man = json.load(open(argv[1] if len(argv) > 1 else os.path.join(os.path.dirname(__file__), '..', 'pack', 'manifest.json')))
     if 'dotprod' not in prof.get('isa', ''):
         sys.exit(f"{prof.get('soc')} has no ARMv8.2 dot-product instructions; the engine's kernels need them (see AGENTS.md, older phones)")
+    if ctx is None and prof.get('ctx'): ctx = int(prof['ctx'])
     ram_gb = int(prof['ram_kb']) * 1024 / 1e9
     slot_gb = man['expert_bytes'] * man['layers'] / 1e9            # one more hot expert in every layer
     bpt = man['ctx_bytes_per_token'] / 1e9                          # GB per token of context
@@ -124,7 +132,11 @@ def main():
     print(f"CTX={ctx}")
     print(f"MODEL={P['trunk']}")
     print(f'ARGS="{args}"')
-    print(f'SWEEP="{man["draft"]}"   # drafting K:mtp_chain:ngram_min:pskip:pth (manifest draft)')
+    draft = draft_forced or prof.get('draft') or man['draft']
+    if not re.fullmatch(r'\d+:\d+:\d+:[0-9.]+:[0-9.]+', draft):
+        sys.exit(f"--draft {draft}: want K:mtpk:ngmin:pskip:pth, e.g. 0:10:1:0:0.9")
+    draft_src = '--draft' if draft_forced else ('profile draft' if prof.get('draft') else 'manifest draft')
+    print(f'SWEEP="{draft}"   # drafting K:mtp_chain:ngram_min:pskip:pth ({draft_src})')
     print(f"ln -sf {man['engine']} nord")
     env = dict(man.get('env', {}))
     if topk is not None: env['NORD_TOPK'] = str(topk)
@@ -132,6 +144,10 @@ def main():
         print(f"export {k}={v}")
     if ui:   # the UI's two little cores join the prompt prefill only (the UI is idle while a prompt is read)
         print(f"export NORD_PREFILL_CPUS={','.join(map(str, ui))}")
+    if prof.get('ffn_par') and prof['ffn_par'] != '0':
+        print("export NORD_FFN_PAR=1   # parallel MoE epilogue (bit-identical; profile ffn_par)")
+    if prof.get('mlock') and prof['mlock'] != '0':
+        print("export NORD_MLOCK=1   # lock arena/state in RAM (profile mlock)")
     print("export NORD_CACHE_LIVE=1   # reuse the previous reply's state when the next request extends it")
 
 main()

@@ -853,6 +853,32 @@ long nord_eskip_drop;
 static unsigned rl_cnt[64][512]; int nord_rl_pause;   // NORD_ROUTELOG_DEC: main pauses counting during prefill
 static void rl_dump(void) { FILE *f = fopen(getenv("NORD_ROUTELOG"), "wb"); if (!f) return; int h[2] = { 64, 512 }; fwrite(h, 4, 2, f); fwrite(rl_cnt, 4, 64 * 512, f); fclose(f); }
 static int rl_on(void) { static int on = -1; if (on < 0) { on = getenv("NORD_ROUTELOG") != NULL; if (on) atexit(rl_dump); } return on; }
+// NORD_FFN_PAR=1: the MoE epilogue (per-expert swiglu+quantize, then the weighted combine) runs on the
+// pool instead of the calling thread. On the Nord those loops are single-threaded between two pooled
+// matmuls; with 4 big cores (SD855) the serial fraction matters more. Bit-identical either way: each
+// output element keeps the same expression and accumulation order, only the slicing changes.
+static int ffn_par(void) { static int v = -1; if (v < 0) v = getenv("NORD_FFN_PAR") ? atoi(getenv("NORD_FFN_PAR")) : 0; return v; }
+typedef struct { Layer *L; int FF, U; const int *ue, *un, *uo; Act *ah; } FfnSqCtx;
+static void ffn_sq_unit(void *vc, int u, int tid) {
+    (void)tid; FfnSqCtx *c = vc;
+    float *g = W.e_g + (size_t)c->uo[u] * c->FF, *up = W.e_u + (size_t)c->uo[u] * c->FF;
+    swiglu_rows(g, up, c->un[u] * c->FF);
+    quant_rows_b(W.ffk + c->uo[u], mat_act_type(&c->L->e_down[c->ue[u]]), g, c->FF, c->un[u], c->FF, &c->ah[u]);
+}
+typedef struct { int E, KU, N; const int *uo; int (*slot_u)[16], (*slot_i)[16]; float (*wsel)[16]; const float *shg; float *out; } FfnCombCtx;
+enum { COMB_CH = 256 };   // columns per combine unit
+static void ffn_comb_unit(void *vc, int u, int tid) {
+    (void)tid; FfnCombCtx *c = vc; const int E = c->E, t = u / (E / COMB_CH), i0 = (u % (E / COMB_CH)) * COMB_CH;
+    float *o = c->out + (size_t)t * E;
+    for (int k = 0; k < c->KU; k++) {
+        if (c->slot_u[t][k] < 0) continue;
+        const float *eo = W.e_o + ((size_t)c->uo[c->slot_u[t][k]] + c->slot_i[t][k]) * E; float w = c->wsel[t][k];
+        if (k == 0) for (int i = i0; i < i0 + COMB_CH; i++) o[i] = eo[i] * w;
+        else for (int i = i0; i < i0 + COMB_CH; i++) o[i] += eo[i] * w;
+    }
+    const float *so = W.sh_o + (size_t)t * E;
+    for (int i = i0; i < i0 + COMB_CH; i++) o[i] += so[i] * c->shg[t];
+}
 static void layer_ffn(Model *m, int il, int N, const float *x, float *out) {
     Layer *L = &m->L[il];
     const int E = m->n_embd, NE = L->router.M, KU = m->n_expert_used, FF = m->n_ff_exp, FS = m->n_ff_sh;
@@ -935,16 +961,25 @@ static void layer_ffn(Model *m, int il, int N, const float *x, float *out) {
     double t2 = now_sec(); prof_t[P_MOE_UP] += t2 - t1;
     // swiglu, quantize, down
     static Act ah[8 * MAXT]; nj = 0;
+    if (ffn_par() && U > 1) { FfnSqCtx sq = { L, FF, U, ue, un, uo, ah }; pool_run(ffn_sq_unit, &sq, U); }
     for (int u = 0; u < U; u++) {
-        float *g = W.e_g + (size_t)uo[u] * FF, *up = W.e_u + (size_t)uo[u] * FF;
-        swiglu_rows(g, up, un[u] * FF);
-        quant_rows_b(W.ffk + uo[u], mat_act_type(&L->e_down[ue[u]]), g, FF, un[u], FF, &ah[u]);
+        if (!ffn_par() || U <= 1) {
+            float *g = W.e_g + (size_t)uo[u] * FF, *up = W.e_u + (size_t)uo[u] * FF;
+            swiglu_rows(g, up, un[u] * FF);
+            quant_rows_b(W.ffk + uo[u], mat_act_type(&L->e_down[ue[u]]), g, FF, un[u], FF, &ah[u]);
+        }
         jg[nj++] = (MMJ){ &L->e_down[ue[u]], &ah[u], W.e_o + (size_t)uo[u] * E, E, 1.0f };
     }
     swiglu_rows(W.sh_g, W.sh_u, N * FS);
     Act ash; quant_rows(&W.a_shh, mat_act_type(&L->sh_down), W.sh_g, FS, N, FS, &ash);
     jg[nj++] = (MMJ){ &L->sh_down, &ash, W.sh_o, E, 1.0f };
     prof_bytes[P_MOE_DOWN] += run_mm(jg, nj);
+    if (ffn_par() && E % COMB_CH == 0) {
+        FfnCombCtx cc = { E, KU, N, uo, slot_u, slot_i, wsel, shg, out };
+        pool_run(ffn_comb_unit, &cc, N * (E / COMB_CH));
+        prof_t[P_MOE_DOWN] += now_sec() - t2;
+        return;
+    }
     for (int t = 0; t < N; t++) {
         float *o = out + (size_t)t * E;
         for (int k = 0; k < KU; k++) {

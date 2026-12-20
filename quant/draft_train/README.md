@@ -53,22 +53,20 @@ hc-wide residual (`hc*embd` = 4×2048 floats, the 32KB row of
 predicts token `p+1`; the chain then feeds its own draft token and its own
 `h_out`. Any faithful training must reproduce that pairing.
 
-**Existing dump hooks: none for hidden states.** Checked `draft.c`/`main.c`:
-`observe()` receives hidden rows but only the MTP ring keeps them; the
-existing instrumentation dumps router stats (`NORD_ROUTER_STATS`), route
-counts (`NORD_ROUTELOG`), and generated ids (`GENIDS`) — no hidden dump.
-So the engine needs one new hook, proposed here (not implemented; disjoint
-from this deliverable):
+**Dump hook: implemented.** `observe()` already receives exactly the
+committed tokens and their hidden rows, in order, for prefill chunks and
+verify passes alike, so the hook is a second consumer of that tuple
+(`engine/nord/dump_hidden.c`, format contract in `HIDDEN_DUMP.md`):
 
 ```
 NORD_DUMP_HIDDEN=/path/to/dir   # enable; one file per conversation
 ```
 
-Semantics: in the decode/prefill loops, wherever `dm->observe(dm, ctxt+P0,
-st->h_out, P0, a)` is called today, also append to the dump. That call site
-already has exactly the committed tokens and their hidden rows, in order,
-for both prefill chunks and verify passes — no other engine surgery.
-Format per conversation `<id>.nhd`:
+Semantics: wherever `dm->observe(...)` is called, the dump appends the same
+tuple; plain bench and `--ref` teacher forcing feed it from their forwards
+directly. Serve mode disables the prompt cache while dumping (a cached
+prefix has no rows), and a sweep dumps only its first config. Format per
+conversation `<id>.nhd`:
 
 - header: magic `NHD1`, u32 `embd` (2048), u32 `hc` (4), u32 `n_tokens`,
   u32 flags (bit0: fp16 rows; bit1: top-k logits present)
@@ -78,9 +76,14 @@ Format per conversation `<id>.nhd`:
 - optional `topk`: per position, 8×(i32 id, f32 logprob) of the target —
   only worth dumping if we later want KL distillation instead of hard CE;
   off by default (it doubles dump size for a maybe)
-- sidecar `manifest.json`: `[{id, domain, file, n_tokens, sha256}]` plus
-  pack/engine version stamps, so a dump taken against a different pack is
-  detectable instead of silently wrong.
+- sidecar `manifest.json`: `{"format", "row_bytes", "embd", "hc",
+  "entries": [{id, domain, file, n_tokens, sha256, …stamps}]}` — the object
+  form `train_mtp_lora.py --hidden-manifest` already expected. Stamps
+  (model/experts/dense basenames, expert count, ctx) make a dump taken
+  against a different pack detectable instead of silently wrong. The top-k
+  block stays reserved-but-unwritten; `NORD_DUMP_ID` / `NORD_DUMP_DOMAIN`
+  name the conversation and its domain. Details and failure behaviour:
+  `HIDDEN_DUMP.md`; validation: `read_hidden.py`.
 
 Size: fp16 row = 16KB/token. 200k tokens ≈ 3.2GB, 1M ≈ 16GB. That is the
 real data budget driver — not GPU time. (int8 rows with per-row scale would
@@ -237,11 +240,16 @@ catches export/requant bugs, which are the realistic failure mode).
   dev VM; training runs on thx).
 - `engine/nord/tools/lut_bench.c` — companion microbenchmark for the other
   wall (unpack): Q4-unpack+SDOT vs codebook-dot LUT vs pre-expanded int8.
+- `HIDDEN_DUMP.md` + `read_hidden.py` — the `NORD_DUMP_HIDDEN` format
+  contract and its reader/validator (manifest and join checks included);
+  engine side is `engine/nord/dump_hidden.c`, tests in
+  `tests/test_dump_hidden.py`.
 
 ## Open gaps before a real run
 
-1. `NORD_DUMP_HIDDEN` engine hook (spec above) — small, but it is engine
-   work outside this directory.
+1. A first real dump (pack + prompts) run through `read_hidden.py`, and a
+   torch-side check that dumped rows reproduce the engine head's draft
+   argmax — the hook exists now; it has only seen synthetic rows.
 2. Pack on thx (MTP gguf tensors + draft vocab for `n_draft`), torch+CUDA
    install, gguf tensor reader/writer in the trainer (mirror
    `mtp_forward` exactly; validate by reproducing base-head draft argmax
@@ -259,8 +267,8 @@ catches export/requant bugs, which are the realistic failure mode).
 ではDFlash2のALはMTPに届いておらず、LoRAはエンジン変更なしで差し替え
 可能なggufになるのに対し、DFlashは新規ドラフタ実装＋ゼロからの学習が
 要ります。学習にはトークンだけでなくターゲットの隠れ状態（H行）が必要で、
-現行エンジンにダンプ機能は無いため `NORD_DUMP_HIDDEN` の新設が前提です
-（仕様は上記）。隠れ状態を事前にダンプすれば35B本体をGPUに載せずに済み、
+`NORD_DUMP_HIDDEN` ダンプは実装済みです（仕様は上記と `HIDDEN_DUMP.md`、
+ただし実パックでのダンプはまだです）。隠れ状態を事前にダンプすれば35B本体をGPUに載せずに済み、
 RTX 3060 12GBで十分収まる見積もりです。正確さは検証（verify）で自動的に
 保たれ、合否は held-out（日本語+コード+チャット）の tokens/pass 改善で
 判定します。

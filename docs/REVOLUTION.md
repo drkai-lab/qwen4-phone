@@ -495,8 +495,12 @@ drop-in head, ~3.2 GB VRAM estimate, fits thx's 3060 and Geekom-class
 machines; DFlash second only if LoRA plateaus, given upstream AL) is the
 highest-leverage buildable thing. Its data must include Pi-style tool-use
 traces (read/write/edit/bash), because that is the traffic whose acceptance
-pays. The missing engine hook is `NORD_DUMP_HIDDEN` (specified in
-quant/draft_train/README.md, not yet implemented).
+pays. The engine hook for that data is `NORD_DUMP_HIDDEN`
+(`engine/nord/dump_hidden.c`, format in quant/draft_train/HIDDEN_DUMP.md);
+it is implemented, and a first real dump against the pack was taken and
+validated on thx on 2026-12-20 (23-token smoke, `read_hidden.py` OK — see
+NOTE10PLUS.md). What does not exist yet is a training-scale dump: that
+needs Pi-style traces first.
 
 ### Where 20 is credible: Pi multi-agent aggregate, and the Pi 5 question
 

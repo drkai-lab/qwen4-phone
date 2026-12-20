@@ -4,12 +4,13 @@
 validation, acceptance eval, and export manifest run anywhere (no GPU, no
 pack, no torch). The torch training loop itself is a stub with TODOs --
 torch is not installed on the dev VM, and the loop needs the pack's MTP
-tensors plus a hidden-state dump, neither of which exists here yet.
+tensors plus a hidden-state dump (NORD_DUMP_HIDDEN, see HIDDEN_DUMP.md;
+no real dump exists here yet).
 Run with --dry-run (the default when torch or data is missing) to print the
 full plan and estimates; see README.md for the design and the verdicts.
 
 Key structural fact the estimates rest on: with hidden states pre-dumped by
-the target (NORD_DUMP_HIDDEN, proposed in README.md), training never loads
+the target (NORD_DUMP_HIDDEN, see HIDDEN_DUMP.md), training never loads
 the 35B target. Only the MTP head (one layer, ~0.90B params, mostly its
 256 experts) or the small block drafter is resident, which is what makes an
 RTX 3060 12GB sufficient. End-to-end training with the target resident is

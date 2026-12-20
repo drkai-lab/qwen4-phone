@@ -199,3 +199,7 @@ codes, the phone serves the model. A Pi 5 could host Pi sessions
 (always-on subagent box) but adds a hop and its own maintenance; it
 cannot help inference. Prepare one only if an always-on agent host
 is wanted for its own sake.
+
+Status (2026-12-20, user-reported): the hardware is already on hand —
+Pi 5 8GB with HAT+SSD (NVMe), cooler, power supply, and wired Ethernet.
+Setup is pending; nothing above depends on it.

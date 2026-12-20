@@ -159,6 +159,44 @@ undervolt**, and nothing at all for the Japanese SCV45/SC-01M specifically:
   decides sustained speed; undervolt is the more plausible direction if a custom kernel ever
   happens, because it buys sustained clocks, not peak.
 
+## Pack, hidden dump, and the first real run (2026-12-20)
+
+The pack is no longer hypothetical. `qwen4-35b-a3b-nvq2-r13` (13 files, 24,511,110,632 bytes)
+was fetched to thx at `E:\qwen4-phone\pack` — the K: NVMe was not connected that day, so the
+E: USB HDD took it and C: was left alone — and every file's sha256 matches `pack/manifest.json`.
+When the phone exists, that copy is the one to push; fetching again would only repeat 24 GB.
+
+The engine also grew the hook drafter training was waiting for: `NORD_DUMP_HIDDEN=/path/to/dir`
+(`engine/nord/dump_hidden.c`, format in `quant/draft_train/HIDDEN_DUMP.md`). It writes one
+`.nhd` file per conversation — token ids plus the fp16 hidden row (`hc` × `embd`, 16,384
+bytes/token at this pack's shape) for every committed position — and a `manifest.json` stamped
+with the model shape and expert count, so a dump taken at the wrong top-k is detectable instead
+of silently wrong. Off by default; `--serve`, `--bench --prompt`, and `--ref` teacher forcing
+dump, the scoring paths do not. Dump at the deployment config (8 experts) or the rows describe
+a different model than the one that will run.
+
+That was exercised end to end the same day, on thx, because the pack lives there and this VM
+cannot hold it. The host build is scalar on x86 (the NEON paths are `#if defined(__aarch64__)`),
+so a static x86-64 binary built in the VM ran inside thx's WSL2 (which caps RAM near 8 GB;
+`/mnt/e` needed an explicit `mount -t drvfs E: /mnt/e` first) against the pack on E:. With
+`NORD_TOPK=8`, 32 hot experts, ctx 512, 6 threads: model loaded in 21.4 s (arena 2.45 GB,
+log line `experts 8/256, vocab 248320`), a 16-token prompt prefilled in 27.5 s, and 8 greedy
+tokens decoded at 0.82 tok/s. That speed says nothing about the phone — scalar kernels plus
+cold experts paging off a USB HDD — and the prompt was bare token ids, so the output
+(`13 18 15 15 …`) is degenerate. What it proves is narrower and enough: the pack loads, the
+8-expert forward runs, and the dump is real. `smoke.nhd` holds 23 tokens (16 prompt + 7 of the
+8 generated; the last generated token has no hidden row yet, as documented), 376,944 bytes,
+and `quant/draft_train/read_hidden.py --vocab 248320` validates it (hidden mean 0.0214,
+std 2.3594). The Note10+ Android binary was cross-built on thx with NDK r27c the same day
+(383,984 bytes, sha256 `6f40a8e77d0d1a08866b77cca89c71cb65c8855a5c628cc54333f329f3fd5e3d`,
+aarch64 PIE); it has never run on a phone.
+
+Next step, in order: generate Pi-style tool-use traces, dump their hidden rows at 8 experts
+(teacher forcing over recorded traces, or on-policy through `--serve`), then train the MTP-head
+LoRA on thx or Geekom (`quant/draft_train/`). The Pi 5 8GB with HAT+SSD, cooler, power supply
+and wired Ethernet is already on hand (user-reported); it is the always-on Pi host and memory,
+not a compute helper — see [PI.md](PI.md).
+
 ## First day, in order
 
 1. **Probe.** USB debugging on, then `probe/probe.sh`. Replace the template profile
@@ -168,7 +206,8 @@ undervolt**, and nothing at all for the Japanese SCV45/SC-01M specifically:
 2. **Unlock and root.** Confirm the OEM-unlocking toggle, unlock (this wipes), then Odin + Magisk
    with a boot image patched from the *exact* firmware build on the phone. Mismatched builds are
    how these phones bootloop; match the build number first, flash second.
-3. **Fetch the pack** (`pack/fetch.sh`, about 24 GB, sha256 checked) — not before the phone exists.
+3. **Fetch the pack** — already done: it sits on thx at `E:\qwen4-phone\pack`, sha256-verified
+   (see above). `pack/fetch.sh` is only for a fresh copy elsewhere.
 4. **Push.** `phone/push.sh devices/galaxy-note10plus-sd855.yaml <pack dir>`, then replace the
    pack's engine binary with the Note10+ build (`make -C engine/nord android-note10plus`) and check
    the top of `engine.args`: 200 hot, cores `7,4,5,6,0,1`, `export NORD_TOPK=8`,
@@ -221,3 +260,15 @@ hot expert 200 個の代償としてコンテキストが約10kトークンに�
 初日の手順は probe → 解除・root（Odin + Magisk、ファームウェアのビルド番号を必ず一致させる）→
 パック取得 → `topk: 8` 入りプロファイルで push → tune.sh → `gate/note10plus_sweep.sh --airplane`
 の順。root が既定で、未 root の `--unrooted` スイープは診断用の下限測定です。
+
+2026-12-20 の進捗: パック `qwen4-35b-a3b-nvq2-r13`（13 ファイル、24,511,110,632 バイト）は
+thx の `E:\qwen4-phone\pack` に取得済みで、全ファイル sha256 照合済みです（K: が未接続だったため
+E: の USB HDD を使用、C: は不使用）。drafter 学習用の hidden dump（`NORD_DUMP_HIDDEN`、
+形式は `quant/draft_train/HIDDEN_DUMP.md`）も実装済みで、thx の WSL2 上で実パックに対して
+スモーク実行しました。8 expert でロード 21.4 秒、16 トークンのプロンプト＋8 トークン生成、
+dump は 23 トークン分が `read_hidden.py --vocab 248320` の検証を通っています。x86 スカラー
+カーネル＋USB HDD からの cold expert 読み出しなので、0.82 tok/s という速度は端末の数字では
+ありません。Note10+ 用 Android バイナリも thx の NDK r27c でクロスビルド済み（383,984 バイト、
+sha256 `6f40a8e7…`）ですが、実機未実行です。次は Pi 形式のツール利用トレース生成 →
+8 expert で hidden dump → thx/Geekom で MTP LoRA 学習の順。Pi 5 8GB＋HAT+SSD・クーラー・
+電源・有線 Ethernet は手元に揃っているとのこと（計算担当ではなく Pi 基盤ホスト＋常時記憶用）。

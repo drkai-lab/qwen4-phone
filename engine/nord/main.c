@@ -6,6 +6,7 @@
 #include <poll.h>
 #include "nord.h"
 #include "draft.h"
+#include "dump_hidden.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -111,12 +112,14 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!mpath) { fprintf(stderr, "need -m\n"); return 1; }
+    if (nord_dump_precheck()) return 1;
     Model m; double t0 = now_sec();
     if (model_load(&m, mpath, true)) return 1;
     fprintf(stderr, "loaded in %.1fs, %d threads\n", now_sec() - t0, nth);
     State *st = state_new(&m, ctx);
     int ms = 0;
     if (mtpf) { if (model_load_mtp(&m, mtpf, vocf)) return 1; ms = 1; }
+    if (nord_dump_init(&m, mpath, ctx)) return 1;   // NORD_DUMP_HIDDEN: hidden-row dump for drafter training (off unless set)
     nord_gpu_setup(&m);
     nord_dsp_setup(&m);
     const int V = m.n_vocab;
@@ -170,9 +173,12 @@ int main(int argc, char **argv) {
         if (getenv("REFN") && atoi(getenv("REFN")) < nref) nref = atoi(getenv("REFN"));
         int refb = getenv("REFB") ? atoi(getenv("REFB")) : 1; if (refb < 1) refb = 1; if (refb > NORD_MAXT) refb = NORD_MAXT;
         float *lbuf = refb > 1 ? malloc((size_t)refb * V * 4) : NULL;   // REFB=n: score n tokens per forward (batched path)
+        if (nord_dump_on) nord_dump_begin();
         for (int i = 0; i < nref; i++) {
-            if (refb == 1) forward(&m, st, &rtok[i], 1, logits, false);
-            else { int k = i % refb; if (!k) { int n = nref - i < refb ? nref - i : refb; forward(&m, st, &rtok[i], n, lbuf, true); }
+            if (refb == 1) { forward(&m, st, &rtok[i], 1, logits, false);
+                             if (nord_dump_on) nord_dump_observe(&rtok[i], st->h_out, i, 1); }
+            else { int k = i % refb; if (!k) { int n = nref - i < refb ? nref - i : refb; forward(&m, st, &rtok[i], n, lbuf, true);
+                                               if (nord_dump_on) nord_dump_observe(rtok + i, st->h_out, i, n); }
                    memcpy(logits, lbuf + (size_t)k * V, (size_t)V * 4); }
             fread(rl, 4, rv, rf);
             int a = argmax(logits, V), b = argmax(rl, rv);
@@ -187,6 +193,7 @@ int main(int argc, char **argv) {
             if (i >= nprompt - 1 && i + 1 < nref) { gen_n++; gen_match += a == rtok[i + 1]; }
             printf("pos %3d tok %6d  top1 ours %6d ref %6d %s  maxdiff %.3f  rel_rms %.4f  KL %.5f\n", i, rtok[i], a, b, a == b ? "ok" : "MISMATCH", md, rel, kl);
         }
+        if (nord_dump_on) nord_dump_end();
         printf("SUMMARY: top1 agree %d/%d, greedy-continuation tokens matching ref %d/%d, mean rel_rms %.4f, mean KL %.5f, worst maxdiff %.3f\n",
                match, nref, gen_match, gen_n, sum_rel / nref, sum_kl / nref, worst);
         return 0;
@@ -234,7 +241,8 @@ int main(int argc, char **argv) {
         if (K > NORD_MAXV - 1) K = NORD_MAXV - 1; if (mk > NORD_MAXV - 1) mk = NORD_MAXV - 1;
         Drafter *dm = ms ? drafter_mtp(&m, ctx, mk, pt, pk) : NULL, *dn = drafter_ngram(maxng, ng);
         int lim = ctx - NORD_MAXV - 1;   // prompt + reply, with room for the last verify pass
-        const int nocache = getenv("NORD_NOCACHE") != NULL, live = getenv("NORD_CACHE_LIVE") != NULL;
+        // dumping needs every position's hidden row, so a cached prefix (never re-run) cannot be reused
+        const int nocache = getenv("NORD_NOCACHE") != NULL || nord_dump_on, live = getenv("NORD_CACHE_LIVE") != NULL;
         if (batch % NORD_MAXV) fprintf(stderr, "serve: --batch %d is not a multiple of %d: prompt-cache snapshots are exact only for multiples\n", batch, NORD_MAXV);
         enum { SNAPMAX = 2048 };
         typedef struct { State *st; void *mt; int *tok; int len, cap, nokv; NordImg img[NORD_MAXIMG]; int nimg; } Snap;   // img: images inside tok[0..len)
@@ -267,6 +275,7 @@ int main(int argc, char **argv) {
             if (n > lim) { printf("E context too long (%d > %d tokens)\n", n, lim); printf("D 0 0 0 0 0\n"); fflush(stdout); continue; }
             char *s = line + off; for (int i = 0; i < n; i++) in[i] = strtol(s, &s, 10);
             if (max > lim - n) max = lim - n; if (max < 1) max = 1;
+            if (nord_dump_on) nord_dump_begin();   // one .nhd per request
             int keep = (live && !nocache && len && n > len - 1 && !memcmp(in, ctxt, (size_t)(len - 1) * 4) && img_same(prev_img, prev_nimg, nord_img, nord_nimg, len - 1)) ? len - 1 : 0;
             {   // drafting config may be changed between requests: DRAFTCFG file "K:mtpk:ngmin:pskip:pth"
                 FILE *cf = fopen(getenv("NORD_DRAFTCFG") ? getenv("NORD_DRAFTCFG") : "/data/local/tmp/chat/draft.cfg", "r");
@@ -321,6 +330,7 @@ int main(int argc, char **argv) {
                 if (st->n_past < kv_clean) kv_clean = st->n_past;
                 forward(&m, st, in + i, b, i + b >= n ? logits : NULL, false);   // logits of the last chunk only
                 if (dm) dm->observe(dm, in + i, st->h_out, i, b);
+                if (nord_dump_on) nord_dump_observe(in + i, st->h_out, i, b);
                 if (getenv("NORD_PHRASE")) dn->observe(dn, in + i, NULL, i, b);
                 i += b;
             }
@@ -363,10 +373,12 @@ int main(int argc, char **argv) {
                 }
                 drafted += nd;
                 if (dm) dm->observe(dm, ctxt + P0, st->h_out, P0, a);
+                if (nord_dump_on) nord_dump_observe(ctxt + P0, st->h_out, P0, a);
                 if (getenv("NORD_PHRASE")) dn->observe(dn, ctxt + P0, NULL, P0, a);
                 if (nd) spec_commit(&m, st, a);
                 printf("T"); for (int i = len - a; i < len; i++) printf(" %d", ctxt[i]); printf("\n"); fflush(stdout);
             }
+            if (nord_dump_on) nord_dump_end();
             printf("D %d %.2f %d %d %d\n", ngot, now_sec() - tg, passes, drafted, accepted); fflush(stdout);
         }
         return 0;
@@ -384,6 +396,7 @@ int main(int argc, char **argv) {
         while (np < npmax && fscanf(f, "%d", &ctxt[np]) == 1) np++;
         { int extra; if (fscanf(f, "%d", &extra) == 1) fprintf(stderr, "prompt longer than the %d-token context less the reply: cut to %d tokens\n", ctx, np); }
         fclose(f);
+        if (nord_dump_on) nord_dump_begin();   // one .nhd per prompt file; decode of the first sweep config only
         // configs "K:mtpk:ngmin:pskip:pth", comma separated; K = n-gram draft length (0 = off), mtpk = MTP chain when
         // the n-gram finds nothing (0 = off). The first config is the reference (use 0:0 for plain decode).
         char cfgs[512]; snprintf(cfgs, sizeof cfgs, "%s", sweep ? sweep : "0:0");
@@ -396,6 +409,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < np; i += batch) {
             int n = np - i < batch ? np - i : batch; forward(&m, st, ctxt + i, n, i + n >= np ? logits : NULL, false);
             if (dm) dm->observe(dm, ctxt + i, st->h_out, i, n);
+            if (nord_dump_on) nord_dump_observe(ctxt + i, st->h_out, i, n);
         }
         double tpm = now_sec();
         if (dm) drafter_mtp_prefill(dm, ctxt, np);
@@ -461,6 +475,7 @@ int main(int argc, char **argv) {
                 for (int i = 0; i < nd; i++) { depn[i]++; dep[i] += i < a - 1; }
                 if (from_mtp) { nmtp++; dmtp += nd; accmtp += a - 1; }
                 if (dm) dm->observe(dm, ctxt + P0, st->h_out, P0, a);
+                if (nord_dump_on && ci == 0) nord_dump_observe(ctxt + P0, st->h_out, P0, a);   // later configs replay the same positions
                 if (nd) spec_commit(&m, st, a);
                 pT[4] += now_sec() - q4;
             }
@@ -493,16 +508,19 @@ int main(int argc, char **argv) {
             if (ci == 0 || getenv("SHOWTOK")) { printf("    tokens:"); for (int i = 0; i < ngot; i++) printf(" %d", ctxt[np + i]); printf("\n"); }
             fflush(stdout);
         }
+        if (nord_dump_on) nord_dump_end();
       }
         return 0;
     }
     if (ngen) {
         int prompt[4096], np = 0;
         if (ref) { for (int i = 0; i < nprompt; i++) prompt[np++] = rtok[i]; } else prompt[np++] = 760;
+        if (nord_dump_on) nord_dump_begin();
         double tp = now_sec();
         for (int i = 0; i < np; i += batch) {
             int n = np - i < batch ? np - i : batch;
             forward(&m, st, prompt + i, n, logits, false);
+            if (nord_dump_on) nord_dump_observe(prompt + i, st->h_out, i, n);
         }
         tp = now_sec() - tp;
         int tok = argmax(logits, V);
@@ -510,9 +528,12 @@ int main(int argc, char **argv) {
         int out[4096], no = 0; out[no++] = tok;
         double tg = now_sec();
         for (int i = 0; i < ngen; i++) {
-            forward(&m, st, &tok, 1, logits, false);
+            int cur = tok;
+            forward(&m, st, &cur, 1, logits, false);
+            if (nord_dump_on) nord_dump_observe(&cur, st->h_out, np + i, 1);
             tok = argmax(logits, V); out[no++] = tok;
         }
+        if (nord_dump_on) nord_dump_end();   // the last generated token was never forwarded, so it has no row and is not in the dump
         tg = now_sec() - tg;
         printf("prompt %d tokens in %.2fs (%.2f tok/s, batch %d)\n", np, tp, np / tp, batch);
         printf("decode %d tokens in %.2fs: %.2f tok/s\n", ngen, tg, ngen / tg);

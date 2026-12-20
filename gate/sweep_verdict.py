@@ -14,7 +14,7 @@ def main():
     exact = [r for r in rows if not r['stage'].startswith('agg')] or rows
     b = max(exact, key=lambda r: float(r['min_toks']))
     knobs = ' '.join(f"{k}={b[k]}" for k in
-                     ('cpus', 'hot', 'draft', 'minu', 'ffnpar', 'spin', 'hcch', 'ra_kb', 'adapt', 'xp') if b.get(k))
+                     ('cpus', 'hot', 'draft', 'minu', 'ffnpar', 'spin', 'hcch', 'ra_kb', 'adapt', 'xp', 'suffix', 'stack', 'phrase', 'dq8') if b.get(k))
     print(f"\nbest: {b['label']} {knobs} min {b['min_toks']} tok/s (mean {b['mean_toks']}), "
           f"skin {b['start_skin_c']}->{b['end_skin_c']}C")
     agg = [r for r in rows if r['stage'].startswith('agg')]

@@ -7,7 +7,10 @@ to the 4-expert fast mode, because 4 experts is where the quality goes (see
 measured on a real Note10+ yet. The phone has not been bought, so this page is a ready-to-run kit
 plus an honest estimate, and the headline numbers in the README stay Nord numbers until a Note10+
 actually produces some. Beyond tuning, the literature-driven prototypes (adaptive draft
-length, cross-layer expert prefetch, labeled dynamic-k) live in [REVOLUTION.md](REVOLUTION.md).
+length, cross-layer expert prefetch, labeled dynamic-k), the wave-2 first-principles
+ceiling analysis with stretch tiers (strict ~13–13.5 burst, aggressive ~14–15, 15 needs
+draft quality, 20 exact out of reach), suffix/phrase drafting, dense-Q8 expansion, and
+the assumption-breaking section live in [REVOLUTION.md](REVOLUTION.md).
 
 Two profiles, and the difference matters:
 

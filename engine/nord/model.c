@@ -1,6 +1,7 @@
 // qwen4exp model: load + repack into hugepage arena, forward pass for N tokens (N <= NORD_MAXT).
 #define _GNU_SOURCE
 #include "nord.h"
+#include "dense_q8.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -90,7 +91,8 @@ static float *load_f32(const GTensor *t) {
 static size_t mat_bytes(const GTensor *t) { return t->nbytes; }
 
 // repack M rows (K each) of gguf data into a Mat in the arena (dst may be preallocated)
-static Mat make_mat_at(int type, const uint8_t *src, int M, int K, uint8_t *dst) {
+static long dense_q8_bytes;   // NORD_DENSE_Q8: bytes of dense weights expanded Q4->Q8 at load
+static Mat make_mat_at_x(int type, const uint8_t *src, int M, int K, uint8_t *dst, int expand_q8) {
     Mat w = { 0 }; w.M = M; w.K = K;
     size_t rb = gt_row_bytes(type, K);
     switch (type) {
@@ -109,7 +111,22 @@ static Mat make_mat_at(int type, const uint8_t *src, int M, int K, uint8_t *dst)
         }
         free(row); break;
     } /* fallthrough */
-    case GT_Q4_0: case GT_Q4_1: case GT_IQ4_NL: {
+    case GT_Q4_0: case GT_IQ4_NL: if (expand_q8 && (type == GT_Q4_0 || type == GT_IQ4_NL) && M % 4 == 0 && K % 32 == 0) {
+        // NORD_DENSE_Q8 (wave 2, exact-ish, default off): expand to Q8X4, spend DRAM bandwidth
+        // (1.89x bytes) to delete tbl/shift unpack. See dense_q8.h for the arithmetic.
+        w.fmt = NF_Q8X4; int nb = K / 32; w.stride = (size_t)nb * 136;
+        for (int g = 0; g < M / 4; g++)
+            for (int b = 0; b < nb; b++) {
+                const uint8_t *src4[4];
+                for (int r = 0; r < 4; r++) src4[r] = src + (size_t)(4 * g + r) * rb + (size_t)b * 18;
+                nord_dense_q8_block(src4, type == GT_IQ4_NL, dst + (size_t)g * w.stride + (size_t)b * 136);
+            }
+        dense_q8_bytes += (long)w.stride * (M / 4);
+        break;
+    }
+    goto q4_shared;
+    case GT_Q4_1:
+    q4_shared: {
         int sb = type == GT_Q8_0 ? 34 : type == GT_Q4_0 || type == GT_IQ4_NL ? 18 : 20;     // gguf block bytes
         int qb = type == GT_Q8_0 ? 32 : 16;                             // quant bytes per row-block
         int hb = type == GT_Q4_1 ? 4 : 2;                               // header bytes per row-block
@@ -147,9 +164,16 @@ static Mat make_mat_at(int type, const uint8_t *src, int M, int K, uint8_t *dst)
     w.data = dst;
     return w;
 }
+static Mat make_mat_at(int type, const uint8_t *src, int M, int K, uint8_t *dst) {
+    return make_mat_at_x(type, src, M, K, dst, 0);
+}
+static int dense_q8_on(void) { static int v = -1; if (v < 0) v = getenv("NORD_DENSE_Q8") != NULL; return v; }
 static Mat make_mat(const GTensor *t) {
-    uint8_t *dst = arena_alloc(t->nbytes);
-    return make_mat_at(t->type, t->data, t->ne[1], t->ne[0], dst);
+    int expand = dense_q8_on() && !arena_side && (t->type == GT_Q4_0 || t->type == GT_IQ4_NL)
+                 && t->ne[1] % 4 == 0 && t->ne[0] % 32 == 0;
+    size_t need = expand ? (size_t)(t->ne[1] / 4) * (t->ne[0] / 32) * 136 : t->nbytes;
+    uint8_t *dst = arena_alloc(need);
+    return make_mat_at_x(t->type, t->data, t->ne[1], t->ne[0], dst, expand);
 }
 // optional: requantize a matrix to Q4_0 at load (used to test 4-bit hyper-connection matrices)
 static void q4_0_row(const float *x, uint8_t *o, int K) {
@@ -319,6 +343,11 @@ int model_load(Model *m, const char *path, bool verbose) {
         if (have_nvq && strstr(t->name, "_exps.")) continue;
         const GTensor *o = have_dg ? dg_find(t->name) : NULL;
         total += (o ? o->nbytes : t->nbytes) + 128;
+        if (dense_q8_on() && !strstr(t->name, "_exps.")) {   // NORD_DENSE_Q8 expansion headroom (136/72)
+            const GTensor *e = o ? o : t;
+            if ((e->type == GT_Q4_0 || e->type == GT_IQ4_NL) && e->ne[1] % 4 == 0 && e->ne[0] % 32 == 0)
+                total += (size_t)(e->ne[1] / 4) * (e->ne[0] / 32) * (136 - 72);
+        }
     }
     if (have_xg) for (int i = 0; i < xg.n_t; i++) if (xg_kind(xg.t[i].name)) total += xg.t[i].nbytes + 128;
     if (have_nvq) {
@@ -433,6 +462,7 @@ int model_load(Model *m, const char *path, bool verbose) {
         }
         if (verbose && il % 10 == 9) fprintf(stderr, "  loaded %d layers (%.1fs)\n", il + 1, now_sec() - t0);
     }
+    if (verbose && dense_q8_bytes) fprintf(stderr, "dense_q8: %.2f GB of dense weights expanded Q4->Q8 at load\n", dense_q8_bytes / 1e9);
     if (verbose) {
         const Layer *L0 = &m->L[0];
         fprintf(stderr, "model: %d layers, embd %d, experts %d/%d, vocab %d, hc %d, ple layer %d; experts %s/%s, out fmt %d; arena used %.2f GB huge + %.2f GB normal; load %.1fs\n",

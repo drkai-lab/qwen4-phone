@@ -1,14 +1,40 @@
 #include <stdio.h>
 #include "draft.h"
 #include "adapt.h"
+#include "suffix.h"
+#include "phrase.h"
 #include <stdlib.h>
 #include <string.h>
 
 // ---------------- prompt lookup (n-gram) ----------------
-typedef struct { int maxng, ngmin; } NG;
-static void ng_observe(Drafter *d, const int *t, const float *h, int p, int n) { (void)d; (void)t; (void)h; (void)p; (void)n; }
+typedef struct { int maxng, ngmin; NordPhrase *phrase; int tail[64], ntail, expect; } NG;
+static int phrase_on(void) { static int v = -1; if (v < 0) v = getenv("NORD_PHRASE") != NULL; return v; }
+// NORD_PHRASE=1 (wave 2, exact, default off): learn committed phrases across requests and
+// draft from them (phrase.h). observe() is called by main.c only when the flag is on.
+static void ng_observe(Drafter *d, const int *t, const float *h, int p, int n) {
+    (void)h; NG *g = d->self;
+    if (!phrase_on()) return;
+    if (!g->phrase) g->phrase = calloc(1, sizeof(NordPhrase));
+    if (p != g->expect) g->ntail = 0;                    // new stream: don't learn across the seam
+    int buf[64 + 256]; int nb = 0;
+    for (int i = 0; i < g->ntail; i++) buf[nb++] = g->tail[i];
+    for (int i = 0; i < n && nb < 64 + 256; i++) buf[nb++] = t[i];
+    nord_phrase_learn(g->phrase, buf, nb);
+    g->ntail = nb < 64 ? nb : 64;
+    memcpy(g->tail, buf + nb - g->ntail, (size_t)g->ntail * 4);
+    g->expect = p + n;
+}
 static int ng_draft(Drafter *d, const int *ctx, int len, int K, int *out) {
     NG *g = d->self; int nd = 0;
+    if (g->phrase) { nd = nord_phrase_draft(g->phrase, ctx, len, K, out); if (nd) return nd; }
+    // NORD_SUFFIX="minmatch:maxmatch" (wave 2, exact): longest-suffix retrieval with extension
+    // past the copied segment, instead of the fixed n-gram window below. Draft tokens only;
+    // the target verifies, so answers cannot change. Also used to extend MTP drafts when
+    // NORD_DRAFT_STACK=1 (main.c passes ctx+draft as the sequence).
+    { static int smin = -1, smax = 16;
+      if (smin < 0) { const char *e = getenv("NORD_SUFFIX"); smin = 0;
+                      if (e && strcmp(e, "0")) { smin = 3; if (strchr(e, ':')) sscanf(e, "%d:%d", &smin, &smax); } }
+      if (smin > 0) return nord_suffix_extend(ctx, len, 0, K, smin > g->ngmin ? smin : g->ngmin, smax, out); }
     for (int n = g->maxng; n >= g->ngmin && K > 0 && !nd; n--) {
         if (len < n + 1) continue;
         for (int j = len - n - 1; j >= 0; j--) {   // most recent earlier occurrence of the last n tokens

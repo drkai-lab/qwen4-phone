@@ -120,6 +120,214 @@ addition: run the first gate pass with `NORD_ROUTER_STATS` and `NORD_XPREFETCH=2
 on, so one run prices the aggressive trade and the prefetch hit rate from real data while
 the exact stages decide the default config.
 
+## Wave 2: first principles before papers
+
+Wave 1 tuned knobs. Wave 2 starts from arithmetic, because the arithmetic decides which
+papers can possibly matter. All inputs below are from this repo: the Nord profile in
+`phone/prof/` (128 tokens, 57 passes, 2.25 tokens/pass, verify 109–125 ms/pass on
+Snapdragon 765G), the pack manifest (expert blob 843,264 B, 40 layers, 256 experts,
+top-8, expert FFN 512, embd 2048, vocab 248,320), and the kernel source.
+
+**Bytes.** One verify pass at 2.25 tokens/pass reads ~1.88 GB of weights: dense/shared
+~1.29 GB (hc 195 + lin_proj 570 + attn_proj 153 + router 84 + head 286 MB, read once and
+reused across verify rows), routed experts ~0.58 GB, PLE ~12 MB. That is ~0.84 GB per
+generated token. At 11 tok/s that is 9.2 GB/s; at 15 tok/s, 12.6 GB/s; at 20 tok/s,
+16.7 GB/s. SD855 DRAM peak is ~34 GB/s. **Bandwidth is not the wall** — even 20 tok/s
+needs only half of peak, and the Nord profile already shows per-kernel effective rates of
+5–12 GB/s, i.e. kernels stall on instruction issue, not on DRAM. Any technique whose
+only effect is fewer bytes (sub-2-bit experts, KV compression at short context) moves a
+term that is not binding. Conversely, techniques that *spend* bytes to save instructions
+are rational here, which inverts the usual edge-LLM instinct.
+
+**Expert union.** Routed bytes grow sub-linearly with verify width because draft tokens
+share experts: 8 experts/layer for 1 row (270 MB/pass), ~17.3 measured at 2.75 rows
+(584 MB), extrapolating U(N) ≈ 8·N^0.76 gives ~23 at 4 rows, ~31 at 6, ~39 at 8.
+Union sharing is real but diminishing: each extra draft row still drags in ~5 new
+experts/layer at N=4, ~4 at N=8. This is Cascade's warning in numbers — speculation
+taxes the routed term — and it caps how far "just draft longer" can go.
+
+**Unpack vs MAC.** Pure dot-product throughput is not the wall either: A76 SDOT does
+16 int8 MACs/instruction, ~2/cycle, so 4 big cores + 4 little at nominal clocks offer
+~440 GMAC/s against ~3.0 GMAC/token of active weights (routed 1.01 G + shared 0.13 G +
+dense ~1.9 G) — a ~7 ms/token floor, ~140 tok/s if MACs were free of everything else.
+The tax is unpack: the Q4/IQ4 lane kernel pays 8 tbl/shift ops per 128-weight block
+before the first SDOT, the NVQ2 kernel 6 tbl/and/shr per 64-weight chunk. At verify
+tile NT=3, unpack is ~25% (dense) to ~33% (NVQ2) of NEON instructions; at NT=1 it is
+half. Two consequences. First, wider verify tiles amortize unpack — larger-N verify is
+cheaper per token than the naive model, *if* acceptance fills the tile. Second, deleting
+unpack entirely (pre-expanded int8 weights, or packed-domain computation) has a hard
+ceiling of roughly that 25–33% of kernel instructions, and only on the fraction of time
+those kernels occupy.
+
+**Tokens/pass is the multiplier.** Speed = tokens/pass ÷ pass time. Pass time grows with
+rows (per-row compute + union growth) but sub-linearly (shared dense reads, amortized
+unpack). Normalizing to the current estimate (11.5 tok/s at 2.25 tokens/pass = 196 ms
+pass, 55% fixed / 45% per-row), raising tokens/pass to 3.0 gives ~13.6 tok/s, 3.5 gives
+~14.8, 4.0 gives ~15.9 — *without any kernel improvement*. But tokens/pass is bought
+with acceptance: T=2.25 needs ~56% per-token acceptance, T=3.0 needs ~67%, T=3.5 ~72%,
+T=4.0 ~76% (geometric model, chain length barely matters past K=7). The MTP head's
+measured acceptance (70% of drafted, depth-decaying) is what pins T at 2.25. So the
+binding constraint for 15 tok/s is not silicon, it is draft quality: a drafter that
+holds ~72% per-token acceptance (block drafter, retrieval on copy-heavy text, or a
+domain-adapted head) is worth more than any kernel rewrite. For 20 tok/s the arithmetic
+turns hostile: T=4 at 20 tok/s means a 200 ms pass with 4.5 rows — faster per row than
+today's estimated pass — *and* 76% acceptance, *and* no thermal derating. Each is
+individually unlikely; jointly they are out of reach on SD855 at strict 8 experts.
+
+**Thermal is the sustained wall.** Burst clocks are the estimate's assumption. A 10%
+clock derate takes 11.5 → 10.3 tok/s, 20% → 9.2. External cooling and charge management
+do not raise the ceiling; they decide whether the ceiling is a burst number or a
+sustained one. Any tier below that does not state burst vs sustained is marketing.
+
+### Stretch tiers, with assumptions
+
+1. **Strict 8-expert exact ceiling: ~13–13.5 tok/s burst, ~11–12 sustained.** Assumes
+   the 10.0–13.2 estimate's upper half, wave-2 exact prototypes (suffix/stack/phrase
+   drafting, dense-Q8) winning their sweep stages for a combined 0–5%, and cooling
+   holding clocks within ~10% of burst. This is the defensible ceiling without new
+   draft quality.
+2. **Aggressive ceiling: ~14–15 tok/s burst.** Dynamic-k at mass 0.8 (avg 6.23 experts)
+   cuts routed compute ~22% of its ~38% share ≈ 8% of pass time; stacked with tier 1
+   and the max profile (hot 216, debloat) it plausibly reaches the mid-14s. Quality cost
+   is measured, not guessed: KL 0.172 vs 0.156 at fixed 8 (upstream), benchmark cost
+   unmeasured and probably visible on maths/code. It is a priced trade, never a default.
+3. **15 tok/s exact** requires tokens/pass ≥3.5 (acceptance ~72%) *or* a ~30% kernel
+   speedup at current acceptance, plus sustained clocks. The plausible path is draft
+   quality (DFlash-class block drafter trained for these weights, retrieval stacking on
+   code/copy workloads, domain-adapted MTP), not kernels. Possible, not scheduled:
+   it needs the pack and GPU training time on thx.
+4. **20 tok/s exact is out of reach on SD855.** It needs T≈4, 76% acceptance, a pass
+   faster per row than today's estimate, and zero thermal derate simultaneously.
+   20 tok/s is reachable only by breaking strictness (4-expert fast mode is already
+   ~22% faster than 8 on the Nord, and dynamic-k stacks on that) or by moving compute
+   off the phone. Saying otherwise would be hype.
+
+## Wave 2: what we implemented
+
+**Suffix retrieval drafting + MTP stacking** (`NORD_SUFFIX="3:16"`, `NORD_DRAFT_STACK=1`,
+default off, exact). The engine already had prompt-lookup, but it was dead code in
+practice: every shipped draft config sets K=0, so retrieval never ran, and when it did
+run it preempted MTP entirely. Wave 2 makes retrieval a longest-suffix match with
+extension past the copied segment (`engine/nord/suffix.h`, linear scan — at 10k context
+that is ~1e5 int compares/pass, noise next to a 196 ms pass; a suffix automaton is
+deferred until profiling says otherwise), and stacking runs MTP first, then extends the
+MTP draft by retrieval to K total. That targets exactly the tokens/pass term: on
+code/copy-heavy text where MTP acceptance dies early but the continuation is literally
+in the context, retrieval fills the verify tile for free. Expected gain is workload
+dependent: ~0% on open chat, potentially large on code editing; the sweep measures it
+on code prompts, which is the gate that matters.
+
+**Dense Q4→Q8 expansion at load** (`NORD_DENSE_Q8=1`, default off, exact-ish). The
+first-principles inversion above, implemented: dense 4-bit weights are expanded to
+int8 Q8X4 in the arena (`engine/nord/dense_q8.h`), spending 1.89x dense bytes and RAM
+to delete tbl/shift unpack from the dense kernels that occupy ~40% of token time. The
+conversion is arithmetically exact (q=16·s, d8=d/256 for Q4_0; q=kv[idx], d8=d/16 for
+IQ4_NL) up to fp16 subnormal rounding of the scale. The honest risk is RAM: dense
+weights grow by roughly a gigabyte, which may force hot experts down and give the gain
+back through flash reads. The sweep stage measures the net; if it OOMs or loses, it
+stays off and the measurement is the result.
+
+**Phrase memoization** (`NORD_PHRASE=1`, default off, exact) — see assumption-breaking
+below.
+
+## Assumption-breaking: discard the common sense, keep the physics
+
+The user asked to throw out common sense and theorems and start a reform. Physics and
+measurement stay; everything else is negotiable. Each assumption below is attacked with a
+mechanism, a falsification test, and an honest novelty label. Ranked by
+(expected gain × probability) / cost at the end.
+
+**"Drafting memory dies with the request."** Attacked and prototyped: phrase
+memoization (`NORD_PHRASE=1`, `engine/nord/phrase.h`). The server remembers committed
+token phrases across requests — key = last 4 tokens, value = the continuation the target
+actually produced — and drafts from memory before asking the MTP head. Verification
+keeps it exact; the worst case is a wasted verify row. Novelty: recombination
+(prompt-lookup × persistent cross-request cache), not a new algorithm. Falsification:
+on repeated real chat traffic, if tokens/pass does not beat MTP-only by >2% once warm,
+delete it. The sweep stage runs it last with repeated prompts for exactly this reason.
+
+**"The phone computes alone."** Cooperative speculation: the phone drafts, a bigger
+machine (thx over tailnet/LAN) verifies, or vice versa. Latency math is unforgiving:
+a verify pass is ~196 ms of phone compute; thx's RTX 3060 verifies a 35B-A3B pass in
+roughly an order of magnitude less, but every pass then pays LAN RTT (1–5 ms wired,
+10–50 ms tailnet/Wi-Fi jitter) plus hidden-state or token transfer. Tokens are tiny;
+hidden states are not (2048 floats × rows). Token-only verification (send draft tokens,
+get accept count + next token) is ~100 bytes/pass, so RTT is the whole cost: at 5 ms
+RTT and 30 ms remote verify, a pass is ~35 ms vs 196 — a 5x ceiling *when thx is
+awake and reachable*. But then the phone is a terminal, not an offline LLM, and the
+offline fallback is exactly today's engine. Verdict: real reform for home use, dishonest
+to count toward the on-device ceiling. Prototype cost is a protocol + server mode;
+deferred until the device numbers exist, because it changes the product, not the kernel.
+
+**"Weights are static; read them from RAM every token."** Two attacks. (a) Spend RAM to
+change the weights' *form*: dense-Q8 expansion (implemented above) and, further,
+pre-unpacked hot experts — RAM arithmetic kills the expert version (200 hot × 40 layers
+× 3.15 MB int8 = 25 GB), which is itself a useful theorem. (b) Weight-delta streaming:
+ship only the delta between pack versions, or between the phone build and a
+domain-adapted build, so adaptation updates are megabytes not gigabytes. Prior art:
+delta compression is standard; applying it to per-user adapted packs is recombination.
+
+**"Exactness means bit-identical logits."** Perceptual-lossless contract: quality is
+task outcome (benchmark points, user acceptance), not KL. Upstream data already shows
+the trade is real: 4 experts costs 8–29 benchmark points, dynamic-k's KL step is
+smaller and unpriced in points. The reform is contractual, not technical: publish the
+price list (tok/s vs benchmark delta per profile) and let the user choose per task —
+chat at aggressive, code review at strict. Falsification is the benchmark suite itself.
+This is the cheapest "speed" available and the easiest to abuse; the sweep's separate
+aggressive verdict line is the guardrail.
+
+**"One token at a time is the unit."** Chunk-level generation: draft and verify in
+phrases, not tokens — phrase memoization is the primitive version. The stronger version
+is semantic caching of expert outputs keyed by quantized hidden states: if two tokens'
+layer inputs quantize to the same key, reuse the FFN output. Prior art exists
+(activation caching / Deja Vu-style sparsity); the open question is hit rate at 8-expert
+MoE granularity, where router choices already discretize the computation. Instrumentation
+first: hash quantized per-layer inputs during a real run and count collisions before
+building any cache. If collision rate <5%, the idea dies by measurement.
+
+**"The model answers from weights, not memory."** Online adaptation to the user's
+domain: every committed token is free training signal for the *drafter*. A LoRA on the
+MTP head, fine-tuned nightly on the user's own chat history (on thx, or on-device at
+idle), raises acceptance where it matters — this user's vocabulary, code style,
+Japanese register. Acceptance 56% → 67% is worth ~18% speed by the tokens/pass math,
+more than any kernel. Prior art: draft-model adaptation is known; per-user on-device
+drafter adaptation with privacy staying on the phone is the recombination that fits
+this product. Needs pack + training pipeline; the phrase table is the zero-training
+down payment on the same idea.
+
+**"Batch = 1."** The user waits for one answer, but the phone could speculate on
+*itself*: precompute during idle/charging for predictable prompts (morning briefing,
+the system prompt's likely continuations, yesterday's unfinished thread), and run
+background self-distillation or cache warming while plugged in. Perceived latency drops
+without decode getting faster. Falsification: hit rate of predicted prompts in real use.
+
+**"Android must stay."** A minimal-OS inference partition (the user's llm-os work
+points this way): boot a bare-metal or minimal-Linux environment whose only job is the
+engine — no OneUI, no background services, full control of clocks, memory, and thermal
+policy. Gains are the OneUI tax (RAM for hot experts, background interrupts, governor
+fights) plus sustained-clock control. Costs are everything else a phone does. This is
+a product decision disguised as an optimization; the debloat profile is the cheap
+approximation and its sweep result prices the full version.
+
+**"Idle silicon is idle."** ISP/DSP/GPU in unconventional roles: DSP as a permanent
+draft engine while CPU verifies (pipelining across silicon instead of clusters), GPU
+for the head matmul only (286 MB/pass, the single biggest dense read, embarrassingly
+parallel), ISP for nothing we can defend. Wave 1 closed GPU/DSP *offload* on shared
+DRAM arithmetic; pipelining changes the question from "faster per matmul" to "overlap
+draft with verify", which the arithmetic does not immediately kill. Still speculative;
+needs the device to measure overlap vs contention.
+
+**Ranking** (gain × probability / cost): (1) phrase memoization + suffix stacking —
+implemented, exact, measured by sweep; (2) per-user drafter adaptation — biggest exact
+lever via tokens/pass, needs pack+training; (3) perceptual-lossless price list —
+free, contractual, guardrailed; (4) cooperative verification with thx — huge ceiling,
+changes the product; (5) semantic expert-output caching — instrumentation first;
+(6) minimal-OS partition — priced by debloat sweep; (7) idle-silicon pipelining —
+speculative. **The single most promising reform bet is drafter adaptation to the user**
+(phrase memory now, LoRA head later): the math says tokens/pass is the multiplier,
+acceptance is the binding constraint, and the user's own traffic is the one training
+set no paper can ship.
+
 ## References
 
 - Fate: Fast Edge Inference of MoE Models via Cross-Layer Gate, arXiv:2502.12224 — adjacent-layer
@@ -149,6 +357,87 @@ the exact stages decide the default config.
 - Gated Delta Networks, arXiv:2412.06464 — the hybrid linear-attention architecture Qwen4
   ships. **Background**: explains snapshot value; no drop-in inference win for shipped weights.
 
+### Wave 2 references (27 papers surveyed; transfer discount = batch-1, compute-bound verify on SD855)
+
+Low-bit kernels and MoE quantization:
+
+- T-MAC, arXiv:2407.00088 (EuroSys 2025) — LUT-based low-bit CPU GEMM, up to 4x vs
+  llama.cpp, but the baseline dequantizes FP16; against our SDOT path the ceiling is the
+  unpack share (25-33% of NEON instructions at tile 3). **Adopt parts only**: offline
+  interleaved repack, activation-side codebook-dot LUT as a device microbenchmark.
+- Vec-LUT, arXiv:2512.06443 (MobiSys 2026) — vector LUT for parallel tokens.
+  **Defer to verify-pass (N>=4) evaluation; reject for batch-1.**
+- FLUTE, arXiv:2407.10960 — GPU LUT kernel. **Reject kernel, adopt offline-repack principle.**
+- LUT-GEMM, arXiv:2206.09557 (ICLR 2024) — prior art only. **Background.**
+- QServe, arXiv:2405.04532 (MLSys 2025) — W4A8 serving system. **Reject system;**
+  activation-quantization audit only.
+- QMoE, arXiv:2310.16795 — sub-1-bit MoE compression. **Reject**: quality risk at 35B scale.
+- MoEQuant, arXiv:2505.03804 (ICML 2025) — expert-balanced calibration sampling +
+  affinity-guided quantization. **Adopt for the next requant** (offline calibration);
+  this is what the literature does instead of cell-sensitivity bit allocation.
+- MC-MoE, arXiv:2410.06270 — **Reject** ODP (violates strict top-8); PMQ **deferred**.
+- MoQa, arXiv:2503.21135 (preprint) — **Reject** for now. Router/gate stays FP16/INT8.
+
+Retrieval drafting, sparsity, low-rank:
+
+- SuffixDecoding, arXiv:2411.04975 (NeurIPS 2025) — suffix trees over prompt+outputs,
+  adaptive K by match length, up to 5.3x on repetitive agentic workloads (GPU).
+  **Adopted** as `NORD_SUFFIX` + `NORD_DRAFT_STACK`; single-session chat gains will be far
+  smaller and concentrated in copy-heavy turns.
+- SAM Decoding, arXiv:2411.10666 (ACL 2025) — suffix automaton; stacking with EAGLE-2
+  gives +3.28-11.13%. **Adopt structure/switching rule**; skip static corpus automaton.
+- RASD, arXiv:2503.03434 (Findings of ACL 2025) — retrieval+neural tree fusion, +5% code
+  to +27% copy-heavy DocQA over EAGLE-2. **Adopt gating/extension logic; reject trees.**
+- PLD+, arXiv:2412.01447 (Findings of NAACL 2025) — candidate ranking by induction-head
+  attention/hidden similarity. **Adopt ranking principle** (match length/uniqueness/recency);
+  defer artifact-based ranking (GDN hybrid may not expose the signal).
+- REST, arXiv:2311.08252 (NAACL 2024) — external datastore + tree verify, 1.62-2.36x.
+  **Reject**: corpus-scale datastore does not fit beside a 35B MoE on a phone.
+- TEAL, arXiv:2408.14690 (ICLR 2025); CATS, arXiv:2404.08763 (COLM 2024) — activation
+  sparsity. **Reject for verify**: per-row masks union toward dense across draft rows.
+- LayerSkip, arXiv:2404.16710 (ACL 2024) — early-exit self-speculation. **Reject**:
+  needs retraining; MTP head already occupies the slot more cheaply.
+- FR-Spec, arXiv:2502.14856 (ACL 2025); VocabTrim, arXiv:2506.22694 — frequency-ranked
+  draft vocab, exactness preserved. **Adopt as draft-side tuning sweep only** (ceiling
+  ~2% given MTP's 9% share); restricted target vocab **rejected** in exact mode.
+- SVD-LLM, arXiv:2403.07378 (ICLR 2025); SliceGPT, arXiv:2401.15024 (ICLR 2024) —
+  low-rank dense compression. **Reject**: quality cost per percent saved is far worse
+  than dynamic-k; 20% dense cut is at most 8% total before overhead.
+
+KV/GDN, on-device systems, quality recovery:
+
+- KIVI, arXiv:2402.02750 (ICML 2024) — asymmetric 2-bit KV. **Adopt 4-bit style when
+  context/RAM demands** (capacity from ~16-32k ctx); defer 2-bit. KVQuant,
+  arXiv:2401.18079 (NeurIPS 2024): steal pre-RoPE idea only. GEAR, arXiv:2403.05527:
+  **reject** (correction overhead at batch 1).
+- LeapQuant, arXiv:2609.38166 (2026 preprint) — 8-bit GDN state quantization.
+  **Defer**: ceiling a few percent inside the 9% GDN/attention bucket; note the
+  draft-window writeback synergy if state precision is ever cut.
+- PowerInfer-2, arXiv:2406.06282 — smartphone neuron-cluster scheduling, 47B at
+  11.68 tok/s on SD 8 Gen 3. **Adopt scheduling shape, reject engine/headline**
+  (sparsified model, newer SoC).
+- LLM in a Flash, arXiv:2312.11514 (ACL 2024) — windowing + row-column bundling.
+  **Adopt layout** (contiguous expert reads, hot cache sized for draft width);
+  reject neuron predictor (router already gives sparsity).
+- Rethinking DVFS for Mobile LLMs (CORE), MLSys 2026 — coordinated CPU/GPU/memory
+  governor, time-per-token -27.8-39.6% (Pixel 7, non-throttling profiles).
+  **Adopt as root experiment**: pin memory bus, cap big cores at perf/W knee, measure
+  sustained >=10 min. MELTing Point, arXiv:2403.12844 (MobiCom 2024): corroborates
+  rapid DVFS throttling; 3-bit slower than 4-bit on phones (dequant tax warning).
+- MNN-LLM, arXiv:2506.10443 — mobile engine, DRAM/flash hybrid. **Adopt two ideas**:
+  PLE tables to flash/mmap, asymmetric multicore load balancing. Reject port.
+- Beyond 4 Bits, arXiv:2610.28537 (2026 preprint) — data-centric PTQ recovery; joint
+  calibration+recovery data choice dominates. **Adopt data recipe** (Japanese+code+math+
+  chat mixture); defer vector-codebook representation pending NEON kernel cost.
+- EfficientQAT, arXiv:2407.11062 (ACL 2025) — block-wise then scales-only QAT.
+  **Adopt staged**: scales-only E2E-QP first. BitDistiller, arXiv:2402.10631 (ACL 2024):
+  steal confidence-aware KL loss for code/math recovery.
+- Recover-LoRA, arXiv:2606.04238 (2026 preprint) — LoRA recovery after aggressive
+  quantization. **Adopt narrowly** for dense/shared projections; defer per-expert LoRA
+  (taxes the 38% routed bucket). No surveyed paper measures Japanese quality after
+  2-bit quantization; a held-out Japanese+code eval is the missing instrument.
+
+
 ## 日本語メモ
 
 おすすめは、まず正確な2つ（適応ドラフト長 `NORD_ADAPT_DRAFT` と cross-layer prefetch
@@ -158,3 +447,11 @@ the exact stages decide the default config.
 論文の見出し数字はPCIeオフロードや新しいSoC前提のものが多く、そのままは移りません。
 天井の見積もり（10.0–13.2、中心約11.5）は変えていません。実機が来たら最初のsweepで
 `NORD_ROUTER_STATS` とprefetchのヒット率も一緒に取るのがおすすめです。
+
+Wave 2の結論も同じ形です。帯域は壁ではなく（11 tok/sでも約9 GB/s）、壁はunpack命令と
+ドラフト受理率です。おすすめは、suffix retrieval＋MTPスタック（`NORD_SUFFIX` /
+`NORD_DRAFT_STACK`）、フレーズ記憶（`NORD_PHRASE`）、dense Q8展開（`NORD_DENSE_Q8`）を
+sweep stage 8で実測し、勝ったものだけ既定に入れることです。厳密8 Expertの天井は
+バースト約13–13.5、持続約11–12 tok/s、攻め設定で約14–15、15はドラフト品質
+（受理率約72%）が要り、20はSD855では物理的に届きません。いちばん有望な改革の賭けは、
+本人の文章に適応するドラフタ（今はフレーズ記憶、次はMTPヘッドのLoRA）です。

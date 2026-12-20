@@ -271,7 +271,9 @@ int main(int argc, char **argv) {
             {   // drafting config may be changed between requests: DRAFTCFG file "K:mtpk:ngmin:pskip:pth"
                 FILE *cf = fopen(getenv("NORD_DRAFTCFG") ? getenv("NORD_DRAFTCFG") : "/data/local/tmp/chat/draft.cfg", "r");
                 if (cf) { if (fscanf(cf, "%d:%d:%d:%f:%f", &K, &mk, &ng, &pk, &pt) >= 2) { if (K > NORD_MAXV - 1) K = NORD_MAXV - 1; if (mk > NORD_MAXV - 1) mk = NORD_MAXV - 1;
-                          if (dm) drafter_mtp_set(dm, mk, pt, pk); free(dn->self); free(dn); dn = drafter_ngram(maxng, ng); } fclose(cf); }
+                          if (dm) drafter_mtp_set(dm, mk, pt, pk);
+                          static int prev_ng = -1;   // recreating dn would drop the NORD_PHRASE table
+                          if (ng != prev_ng) { free(dn->self); free(dn); dn = drafter_ngram(maxng, ng); prev_ng = ng; } } fclose(cf); }
             }
             const char *how = keep ? "live" : "none";
             if (!keep) {   // the longest snapshot that is a prefix of the request (and leaves at least one token to prefill)
@@ -319,6 +321,7 @@ int main(int argc, char **argv) {
                 if (st->n_past < kv_clean) kv_clean = st->n_past;
                 forward(&m, st, in + i, b, i + b >= n ? logits : NULL, false);   // logits of the last chunk only
                 if (dm) dm->observe(dm, in + i, st->h_out, i, b);
+                if (getenv("NORD_PHRASE")) dn->observe(dn, in + i, NULL, i, b);
                 i += b;
             }
             memcpy(ctxt, in, (size_t)n * 4); len = n; memcpy(prev_img, nord_img, sizeof(NordImg) * nord_nimg); prev_nimg = nord_nimg;
@@ -334,8 +337,18 @@ int main(int argc, char **argv) {
                 { struct pollfd pf = { 0, POLLIN, 0 }; char cl[16];   // X from the server = the client left: stop this reply now
                   if (poll(&pf, 1, 0) > 0 && (!fgets(cl, sizeof cl, stdin) || cl[0] == 'X')) break; }
                 int draft[NORD_MAXT], nd = 0;
-                if (K > 0) nd = dn->draft(dn, ctxt, len, K, draft);
-                if (!nd && dm && mk > 0) nd = dm->draft(dm, ctxt, len, mk, draft);
+                // NORD_DRAFT_STACK=1 (wave 2, exact): MTP drafts first, retrieval extends the
+                // MTP draft to K total (copy-heavy text where MTP acceptance dies early).
+                static int stack = -1; if (stack < 0) stack = getenv("NORD_DRAFT_STACK") != NULL;
+                if (stack && dm && mk > 0) {
+                    nd = dm->draft(dm, ctxt, len, mk, draft);
+                    if (nd > 0 && K > nd) { memcpy(ctxt + len, draft, (size_t)nd * 4);
+                        nd += dn->draft(dn, ctxt, len + nd, K - nd, draft + nd); }
+                    if (!nd && K > 0) nd = dn->draft(dn, ctxt, len, K, draft);
+                } else {
+                    if (K > 0) nd = dn->draft(dn, ctxt, len, K, draft);
+                    if (!nd && dm && mk > 0) nd = dm->draft(dm, ctxt, len, mk, draft);
+                }
                 if (nd > max - ngot) nd = max - ngot;
                 int vin[NORD_MAXT]; vin[0] = tok; for (int i = 0; i < nd; i++) vin[i + 1] = draft[i];
                 int P0 = len - 1; passes++;
@@ -350,6 +363,7 @@ int main(int argc, char **argv) {
                 }
                 drafted += nd;
                 if (dm) dm->observe(dm, ctxt + P0, st->h_out, P0, a);
+                if (getenv("NORD_PHRASE")) dn->observe(dn, ctxt + P0, NULL, P0, a);
                 if (nd) spec_commit(&m, st, a);
                 printf("T"); for (int i = len - a; i < len; i++) printf(" %d", ctxt[i]); printf("\n"); fflush(stdout);
             }
@@ -415,9 +429,18 @@ int main(int argc, char **argv) {
             while (ngot < ngen && tok != stop) {
                 int draft[NORD_MAXT], nd = 0, from_mtp = 0;
                 double q0 = now_sec();
-                if (K > 0) nd = dn->draft(dn, ctxt, len, K, draft);
-                double q1 = now_sec(); pT[0] += q1 - q0;
-                if (!nd && dm && mtpk > 0) { nd = dm->draft(dm, ctxt, len, mtpk, draft); from_mtp = nd > 0; }
+                static int stack = -1; if (stack < 0) stack = getenv("NORD_DRAFT_STACK") != NULL;
+                if (stack && dm && mtpk > 0) {   // NORD_DRAFT_STACK: MTP first, retrieval extends to K
+                    nd = dm->draft(dm, ctxt, len, mtpk, draft); from_mtp = nd > 0;
+                    if (nd > 0 && K > nd) { memcpy(ctxt + len, draft, (size_t)nd * 4);
+                        nd += dn->draft(dn, ctxt, len + nd, K - nd, draft + nd); }
+                    if (!nd && K > 0) nd = dn->draft(dn, ctxt, len, K, draft);
+                } else {
+                    if (K > 0) nd = dn->draft(dn, ctxt, len, K, draft);
+                    double q1a = now_sec(); pT[0] += q1a - q0;
+                    if (!nd && dm && mtpk > 0) { nd = dm->draft(dm, ctxt, len, mtpk, draft); from_mtp = nd > 0; }
+                }
+                double q1 = now_sec(); if (!stack) pT[0] += 0; else pT[0] += q1 - q0;
                 double q2 = now_sec(); pT[1] += q2 - q1; double ps[P_COUNT], psb[P_COUNT]; if (PRF) { memcpy(ps, prof_t, sizeof ps); memcpy(psb, prof_bytes, sizeof psb); memcpy(hcv, nord_hc_sub, sizeof hcv); }
                 if (nd > ngen - ngot) nd = ngen - ngot;
                 int in[NORD_MAXT]; in[0] = tok; for (int i = 0; i < nd; i++) in[i + 1] = draft[i];

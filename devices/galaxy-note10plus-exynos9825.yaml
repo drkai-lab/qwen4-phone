@@ -1,0 +1,34 @@
+# TEMPLATE, not a probe result: Galaxy Note10+ (Exynos 9825 variant, e.g. SM-N975F).
+# Replace every to-be-probed field by running probe/probe.sh on the real phone before trusting any number here.
+# ram_kb and the core clocks below are nominal datasheet values, NOT measured on a device.
+id: galaxy-note10plus-exynos9825
+model: <to-be-probed>
+soc: Exynos9825
+android: <to-be-probed>
+adb_serial: <your-serial>
+wifi_ip: <phone-ip>
+tailscale_ip: none
+root: unknown
+ram_kb: 11718750
+hugepages: {total: 0, size_kb: 0}
+data_free_gb: 0
+storage_read_mbs: unknown
+isa: armv8.2-a+dotprod+fp16
+cpu_parts: []
+cores:   # id max_khz (nominal: 4x Cortex-A55 1.95 GHz, 2x Cortex-A75 2.40 GHz, 2x Mongoose M4 2.73 GHz)
+  - [0, 1950000]
+  - [1, 1950000]
+  - [2, 1950000]
+  - [3, 1950000]
+  - [4, 2400000]
+  - [5, 2400000]
+  - [6, 2730000]
+  - [7, 2730000]
+skin_sensor: none
+topk: 8
+notes:
+  - "TEMPLATE: ram_kb is the nominal 12 GB, not a measured MemTotal; probe before use"
+  - "TEMPLATE: hugepages/data_free_gb/storage_read_mbs/skin_sensor/cpu_parts/root/android are to-be-probed"
+  - "Samsung stock kernels usually reserve no 1 GB hugepage pool; the engine then keeps the arena in normal memory (MADV_HUGEPAGE) - see docs/NOTE10PLUS.md"
+  - "OneUI is heavier than the Nord's LineageOS, so the manifest fixed_gb (4.96, Nord-calibrated) may be optimistic; if hot=192 does not fit, set fixed_gb in this profile to the measured value"
+  - "Mongoose M4 big cores run hot under sustained load; watch the skin temperature and throttling in the sweep (docs/NOTE10PLUS.md)"

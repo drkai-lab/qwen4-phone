@@ -76,6 +76,14 @@ You'll need:
 
 The model files come ready-made, and how we built them is in [PIPELINE.md](docs/PIPELINE.md) if you want to rebuild them.
 
+## Galaxy Note10+ (in progress, not measured yet)
+
+A Snapdragon 855 Note10+ has twice the Nord's big cores, roughly twice the memory bandwidth and faster
+flash, so it is the next phone we want past 10 tok/s at the full 8 experts. The profiles, tuning and
+bench sweep are ready; the phone itself has not been measured, so no Note10+ numbers appear above.
+Which variants to buy (and which locked ones to avoid), the speed estimate and its weak points, and
+the first-day runbook are in [docs/NOTE10PLUS.md](docs/NOTE10PLUS.md).
+
 ## What's in here
 
 | Folder | What it does |

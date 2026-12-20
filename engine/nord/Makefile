@@ -9,3 +9,10 @@ nord-android: $(SRC) nord.h tables.h draft.h
 
 requant: tools/requant.c gguf.c quant.c nord.h
 	gcc -O3 -march=native -fopenmp -Wall -o $@ tools/requant.c gguf.c quant.c -lm
+
+# Galaxy Note10+ (Snapdragon 855 / Exynos 9825): same ISA as the Nord target, but tuned for the big
+# cores that carry decode there (4x A76-class on the SD855 vs 2 on the Nord) instead of the A55s.
+# No -flto: decode is memory-bandwidth bound, and LTO is unverified with the NDK toolchain here.
+android-note10plus: nord-android-note10plus
+nord-android-note10plus: $(SRC) nord.h tables.h draft.h
+	$(ACC) -O3 -march=armv8.2-a+dotprod+fp16 -mtune=cortex-a76 -Wall -Wno-unused-function -DNORD_GPU -I../gpu/third_party/OpenCL-Headers -Wno-deprecated-declarations -o $@.tmp $(SRC) ../gpuoff/gpuoff.c -ldl -lm && mv -f $@.tmp $@   # rename, as nord-host

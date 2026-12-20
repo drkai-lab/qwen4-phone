@@ -324,9 +324,10 @@ service; torch here is CPU-only anyway), rank 16, 9 train conversations,
   tokens/pass fell to 3.19. Training the head's logits without its
   h_out chain drifts the residual stream the chain feeds on.
 - Depth-1 + sampled depth-2 chain CE (weight 1.0), lr 3e-4: epoch 1
-  tokens/pass 3.618, epoch 2 tokens/pass 3.703 (depth-1 accept 0.867,
-  conditionals [0.867, 0.835, 0.846, 0.818]). That is +4.0% tokens/pass
-  over base on held-out synthetic Pi traces.
+  tokens/pass 3.618, epoch 2 tokens/pass 3.703. A 4-epoch rerun reached
+  tokens/pass 3.736 (depth-1 accept 0.908, conditionals
+  [0.908, 0.805, 0.828, 0.810]), +4.9% over base on held-out synthetic
+  Pi traces. The saved adapter is that 4-epoch run.
 
 Caveats: 3 held-out conversations is small, the corpus is synthetic and
 off-policy, and the merged head has not been requantized to gguf or run
@@ -334,7 +335,7 @@ in the engine. Next steps are the remaining 36 conversations of dumps
 (~6 h at measured rate), requantization, and the on-device sweep gate.
 
 日本語メモ: 第一トランシェ12会話（12,082トークン、約198MB）のdumpと
-検証が完了し、held-out受理率は tokens/pass 3.562→3.703（+4.0%）まで
+検証が完了し、held-out受理率は tokens/pass 3.562→3.736（+4.9%、4エポック）まで
 改善しました。ただし合成トレース3会話の評価であり、実機・実Piでの
 改善は未検証です。depth-1のみの学習は連鎖受理を壊すため、depth-2
 連鎖項が必須でした。

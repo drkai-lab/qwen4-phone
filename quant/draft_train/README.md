@@ -272,3 +272,37 @@ catches export/requant bugs, which are the realistic failure mode).
 RTX 3060 12GBで十分収まる見積もりです。正確さは検証（verify）で自動的に
 保たれ、合否は held-out（日本語+コード+チャット）の tokens/pass 改善で
 判定します。
+
+## Pi-trace pipeline (2026-12-20)
+
+`gen_pi_traces.py` builds synthetic Pi (pi.dev) tool-use conversations —
+read/write/edit/bash calls, Japanese and English tasks — rendered exactly
+as nordchat renders them (system + tool schemas, `<tool_call>` XML,
+thinking-off), tokenized with the pack vocab. 48 conversations, 48,339
+tokens, 8,668 supervised; held-out split by id hash. The traces are
+synthetic and off-policy: they teach the Pi surface, not the target's own
+continuations, so acceptance gains here are a cold-start signal only.
+
+`mtp_torch.py` is the torch mirror of `mtp_forward` (eh_proj fusion,
+hc_mix/combine, gated attention with RoPE-64, MoE top-8 + shared expert,
+hc head + draft_out). Weights load from `nord-mtp-h4s300.gguf`;
+`extract_aux()` pulls token embeddings and draft_out rows out of
+`trunk-slim.gguf` into an npz so training never needs the whole pack.
+`train_pi_lora.py` joins corpus + `.nhd` dumps, reports offline
+acceptance before/after on held-out conversations, and trains LoRA
+(rank 16) on attention q/k/v/o, eh_proj and the shared expert with
+depth-1 CE plus a sampled depth-2 chain term.
+
+Measured on thx (Ryzen 5 3600, WSL2, pack trunk+experts copied to the
+WSL ext4 on SSD): teacher-forced prefill at 8 experts runs 1.61 tok/s
+(batch 64, 12 threads, hot 192); from the USB HDD over 9p it was
+~1.1 tok/s. The full 48k-token corpus would take ~8.3 h to dump, so the
+first tranche is 12 conversations (9 train + 3 held-out, 12,082 tokens,
+~2.1 h, ~198 MB of dumps). Dump cost, not training, is the bottleneck;
+the torch head trains on CPU at this scale. Note thx's RTX 3060 is mostly
+occupied by another resident service, which is why this run is CPU.
+
+日本語メモ: Pi形式トレース48会話（48,339トークン）を生成し、第一
+トランシェ12会話（12,082トークン）のhidden dumpをthxで実行中です。
+dump速度は実測1.61 tok/sで、全量は約8.3時間かかるため分割しています。
+合成トレースはoff-policyなので、受理率の改善は冷間始動の目安に過ぎません。

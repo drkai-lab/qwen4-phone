@@ -10,7 +10,7 @@ actually produces some. Beyond tuning, the literature-driven prototypes (adaptiv
 length, cross-layer expert prefetch, labeled dynamic-k), the wave-2 first-principles
 ceiling analysis with stretch tiers (strict ~13–13.5 burst, aggressive ~14–15, 15 needs
 draft quality, 20 exact out of reach), suffix/phrase drafting, dense-Q8 expansion, and
-the assumption-breaking section live in [REVOLUTION.md](REVOLUTION.md).
+the assumption-breaking section live in [REVOLUTION.md](REVOLUTION.md). Wave 3 (aim near 20 tok/s exact under the Pi premise: runtime exclusively with the pi.dev multi-agent framework, fine-tuning on thx/Geekom allowed, optional Raspberry Pi 5 8GB as framework host/memory — not compute) is in REVOLUTION.md wave 3 and [PI.md](PI.md).
 
 Two profiles, and the difference matters:
 

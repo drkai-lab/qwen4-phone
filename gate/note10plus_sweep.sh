@@ -145,6 +145,14 @@ keep phrase phrase 0; PHRASE=$WINNER; echo "winner phrase: $PHRASE"
 # loudly (engine log check) rather than silently -- that is the measurement.
 DQ8=1; run_config dq8 dense-q8
 keep dq8 dq8 0; DQ8=$WINNER; echo "winner dq8: $DQ8"
+# stage 9 (wave 3, exact): longer draft cap + full exact stack. accept_sim says the cap
+# binds only once acceptance rises; measuring K=16 now prices that headroom. The combo
+# run stacks every exact winner at once (adapt+suffix+stack+phrase+dq8 as won above).
+DRAFT_SAVE9=$DRAFT; DRAFT=16:14:3:0:0.9; run_config draft16 draft-k16
+keep draft16 draft $DRAFT_SAVE9; DRAFT=$WINNER; echo "winner draft16: $DRAFT"
+ADAPT=0.25:0.35:0.1; SUFFIX=3:16; STACK=1; PHRASE=1; DRAFT=16:14:3:0:0.9
+run_config combo combo-exact-stack
+echo "combo is informational (all exact knobs on); winner state unchanged"
 # aggressive stage (quality-changing, breaks strict 8-expert): measured for information,
 # never part of the default-profile verdict; sweep_verdict.py reports it separately
 DYNK=0.8:4; run_config agg agg-dynk-0.8-4

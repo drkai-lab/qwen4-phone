@@ -592,23 +592,42 @@ static int oai_toks(void *u, const int *t, int k) {
     int r = oai_chunk(o, d, NULL, NULL); free(e); free(d); return r;
 }
 static int oai_status(void *u, const char *s) { (void)u; (void)s; return 0; }   // SSE comments would be fine too, but keep the stream pure
+// One engine, several agents (Pi subagents share one provider): queue for the
+// engine instead of failing busy, up to NORD_QUEUE_S seconds (default 1800,
+// 0 = old fail-fast). Returns 0 locked, 1 timed out, 2 client went away.
+static int eng_lock_queue(int fd) {
+    const char *e = getenv("NORD_QUEUE_S"); double limit = e ? atof(e) : 1800.0, t0 = now();
+    for (;;) {
+        if (!pthread_mutex_trylock(&eng_mu)) return 0;
+        if (now() - t0 >= limit) return 1;
+        char c; if (recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT) == 0) return 2;
+        struct timespec ts = { 0, 200 * 1000 * 1000 }; nanosleep(&ts, NULL);
+    }
+}
 static void chat_completions(int fd, const char *body) {
     const char *p = body; J *req = jparse(&p);
     J *msgs = jget(req, "messages"), *st = jget(req, "stream"), *mx = jget(req, "max_tokens"), *mx2 = jget(req, "max_completion_tokens");
     int stream = st && st->type == 1 && st->num, max = mx && mx->type == 2 ? (int)mx->num : mx2 && mx2->type == 2 ? (int)mx2->num : n_ctx;
-    if (!msgs || msgs->type != 4) { respond(fd, 400, "application/json", "{\"error\":{\"message\":\"messages required\"}}"); jfree(req); return; }
-    if (pthread_mutex_trylock(&eng_mu)) { respond(fd, 503, "application/json", "{\"error\":{\"message\":\"nord is busy with another reply\"}}"); jfree(req); return; }
+    if (!msgs || msgs->type != 4) { respond(fd, 400, "application/json", "{\"error\":{\"message\":\"messages required\",\"type\":\"invalid_request_error\"}}"); jfree(req); return; }
+    // streaming: headers + an SSE comment up front, so a queued/long-prefill
+    // request shows signs of life instead of silence until the first token
+    if (stream) { wstr(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"); wstr(fd, ": nordchat\n\n"); }
+    int q = eng_lock_queue(fd);
+    if (q) {
+        const char *e = "{\"error\":{\"message\":\"nord is busy with another reply\",\"type\":\"server_error\",\"code\":\"busy\"}}";
+        if (q == 1) { if (stream) event(fd, e); else respond(fd, 503, "application/json", e); }
+        jfree(req); return;
+    }
     int cap = strlen(body) + 4096 + MAXIMG * 4096; int *ids = malloc(4 * cap); Img img[MAXIMG]; int nimg = 0; char ierr[400] = "";
     { J *kw = jget(req, "chat_template_kwargs"), *et = kw ? jget(kw, "enable_thinking") : NULL; if (!et) et = jget(req, "enable_thinking"); g_think = et && et->type == 1 && et->num; }
     double ti = now(); int n = build_prompt(msgs, jget(req, "tools"), ids, cap, img, &nimg, ierr, sizeof ierr); double img_s = now() - ti; int img_tok = 0;
     for (int k = 0; k < nimg; k++) img_tok += img[k].nx * img[k].ny;
-    if (n < 0) { pthread_mutex_unlock(&eng_mu); char e[700], m[500]; jesc(m, sizeof m, (unsigned char *)ierr, strlen(ierr)); snprintf(e, sizeof e, "{\"error\":{\"message\":\"%s\",\"type\":\"invalid_request_error\"}}", m); respond(fd, 400, "application/json", e); free(ids); jfree(req); return; }
+    if (n < 0) { pthread_mutex_unlock(&eng_mu); char e[700], m[500]; jesc(m, sizeof m, (unsigned char *)ierr, strlen(ierr)); snprintf(e, sizeof e, "{\"error\":{\"message\":\"%s\",\"type\":\"invalid_request_error\"}}", m); if (stream) event(fd, e); else respond(fd, 400, "application/json", e); free(ids); jfree(req); return; }
     if (n + max > n_ctx) max = n_ctx - n;
     { char lp[512]; snprintf(lp, sizeof lp, "%s/last_request.json", dir); FILE *lf = fopen(lp, "w"); if (lf) { fputs(body, lf); fclose(lf); } }
-    if (max < 1) { pthread_mutex_unlock(&eng_mu); char e[160]; snprintf(e, sizeof e, "{\"error\":{\"message\":\"conversation is longer than the %d-token context\"}}", n_ctx); respond(fd, 400, "application/json", e); free(ids); jfree(req); return; }
+    if (max < 1) { pthread_mutex_unlock(&eng_mu); char e[160]; snprintf(e, sizeof e, "{\"error\":{\"message\":\"conversation is longer than the %d-token context\",\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\"}}", n_ctx); if (stream) event(fd, e); else respond(fd, 400, "application/json", e); free(ids); jfree(req); return; }
     Oai o = { .fd = fd, .stream = stream, .acap = 1024, .created = time(NULL), .t0 = now() }; o.all = malloc(o.acap); o.all[0] = 0; o.gen = malloc(4 * (max + 64));
     Run r = { .fd = fd, .on_toks = oai_toks, .on_status = oai_status, .u = &o };
-    if (stream) wstr(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
     int rc = engine_run(&r, ids, n, max, img, nimg);
     pthread_mutex_unlock(&eng_mu);
     if (rc == 0) {   // memo without the closing <|im_end|> (build_prompt adds <|im_end|>\n itself): re-sent history is then the engine's
@@ -624,9 +643,9 @@ static void chat_completions(int fd, const char *body) {
     int stopped = o.ngen && o.gen[o.ngen - 1] == IM_END;
     double tps = r.decode_s > 0 ? r.ngen / r.decode_s : 0, tpp = r.passes ? (double)r.ngen / r.passes : 0;
     char extra[1024];
-    snprintf(extra, sizeof extra, ",\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d},"
+    snprintf(extra, sizeof extra, ",\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d,\"prompt_tokens_details\":{\"cached_tokens\":%d}},"
              "\"timings\":{\"prompt_n\":%d,\"prompt_ms\":%.1f,\"prompt_cache_n\":%d,\"predicted_n\":%d,\"predicted_ms\":%.1f,\"predicted_per_second\":%.2f,\"tokens_per_pass\":%.2f,\"draft_n\":%d,\"draft_n_accepted\":%d,\"load_ms\":%.0f,\"image_n\":%d,\"image_tokens\":%d,\"image_encode_ms\":%.0f}",
-             n, r.ngen, n + r.ngen, n, r.prefill_s * 1e3, r.n_reused, r.ngen, r.decode_s * 1e3, tps, tpp, r.drafted, r.accepted, r.load_s * 1e3, nimg, img_tok, img_s * 1e3);
+             n, r.ngen, n + r.ngen, r.n_reused, n, r.prefill_s * 1e3, r.n_reused, r.ngen, r.decode_s * 1e3, tps, tpp, r.drafted, r.accepted, r.load_s * 1e3, nimg, img_tok, img_s * 1e3);
     if (rc == -1) {
         char e[512], m[300]; jesc(m, sizeof m, (unsigned char *)r.err, strlen(r.err)); snprintf(e, sizeof e, "{\"error\":{\"message\":\"nord: %s\",\"type\":\"server_error\"}}", m);
         if (stream) event(fd, e); else respond(fd, 503, "application/json", e);

@@ -438,6 +438,124 @@ KV/GDN, on-device systems, quality recovery:
   2-bit quantization; a held-out Japanese+code eval is the missing instrument.
 
 
+## Wave 3: break 11.5, aim near 20, exactness non-negotiable — under the Pi premise
+
+Premise, confirmed by the user 2026-12-20: at runtime Qwen4-Phone is used
+exclusively with [Pi](https://pi.dev/), the multi-agent coding-agent
+framework; the phone is Pi's model backend (docs/PI.md). Fine-tuning on thx
+or Geekom is allowed; runtime cooperation with thx is out. A Raspberry Pi 5
+8GB may be prepared if it contributes. Exactness means the output
+distribution of the 8-expert target model; dynamic-k and friends are out of
+this wave. Everything below is estimate or simulation, labeled as such —
+still no device.
+
+### The math for 20, single stream, phone alone
+
+`tools/accept_sim.py` fits pass time to the upstream Nord logs
+(combined n=57, R²=0.93, RMSE 15.5 ms; the fixed/per-row split is weakly
+identified — rows co-vary with workload — so the simulator calibrates the
+shape to wave 2's normalization: 196 ms/pass at T=2.25, 11.5 tok/s) and
+models tokens/pass from per-token acceptance p and draft cap K. Required p
+at optimal K (boundary K=16; with realistic draft waste/depth decay the
+numbers worsen — the tool has `--draft-waste`/`--decay`):
+
+| target | base | kernel ×1.2 | kernel ×1.3 | kernel ×1.2 + thermal 0.9 |
+|---|---|---|---|---|
+| 15 | p=0.72 | 0.61 | 0.56 | 0.67 |
+| 17 | p=0.78 | 0.69 | 0.64 | 0.74 |
+| 18 | p=0.80 | 0.72 | 0.67 | 0.77 |
+| 20 | p=0.85 | 0.77 | 0.73 | 0.82 |
+
+Read it plainly: acceptance alone needs p≈0.85 (T≈6.2) for 20 — no known
+drafter holds that on open text; upstream's own GPU bench has MTP-7 at
+AL 3.80 overall (code 5.89, chat 2.57) and DFlash2 *worse* at 2.87, ahead
+on no task. A ×1.3 kernel (deleting essentially all unpack, the wave-2
+bound) plus p≈0.73 also reaches 20 on paper, but ×1.3 is the ceiling of
+the unpack term, not a plan: `engine/nord/tools/lut_bench.c` shows LUT
+gather costs more ops per weight-token than Q4 unpack+SDOT at every tile
+on host (analytic NEON proxy; device microbench still owed), and dense-Q8
+expansion spends ~1 GB RAM against hot experts. Realistic kernel stack
+(dense-Q8 if RAM allows, interleave repack, DVFS knee capping for sustained
+clocks) is ×1.05–1.15, not ×1.3.
+
+Stacked scenarios, phone alone, exact, burst (sustained ≈ ×0.9):
+
+- **Conservative** (p 0.56→0.60 via suffix/phrase/adapt stacking, kernel
+  ×1.05): ~12.5–13 tok/s.
+- **Plausible** (p→0.67 via MTP-head LoRA on the user's Pi tool-use traces
+  + retrieval stacking, kernel ×1.1, cooling holds clocks): ~15–16.
+- **Heroic** (p→0.76 — domain adaptation works beyond literature norms —
+  kernel ×1.2, no thermal derate): ~19–20. Every factor at its optimistic
+  edge simultaneously; treat as a bound, not a forecast.
+
+So single-stream 20 exact on SD855 alone remains not credible as a plan;
+15–16 is the honest stretch, and it is bought mostly with draft quality.
+That is why the training pipeline (`quant/draft_train/`, MTP LoRA first —
+drop-in head, ~3.2 GB VRAM estimate, fits thx's 3060 and Geekom-class
+machines; DFlash second only if LoRA plateaus, given upstream AL) is the
+highest-leverage buildable thing. Its data must include Pi-style tool-use
+traces (read/write/edit/bash), because that is the traffic whose acceptance
+pays. The missing engine hook is `NORD_DUMP_HIDDEN` (specified in
+quant/draft_train/README.md, not yet implemented).
+
+### Where 20 is credible: Pi multi-agent aggregate, and the Pi 5 question
+
+Pi subagents run as parallel processes against one provider (docs/PI.md).
+Today nordchat serializes them — wave 3 fixes the queue (requests wait up
+to `NORD_QUEUE_S` instead of instant 503; streaming headers go out
+immediately). Continuous batching is the exact throughput lever:
+`tools/batch_sim.py` (dense unpack paid once per pass, routed cost by
+expert union U(N)=8·N^0.76) gives, at T=2.25, aggregate 14.1/15.5/16.3/
+18.1 tok/s at B=2/3/4/8 central, 16.0/18.8/20.7/25.1 optimistic — with
+per-agent speed falling to 7.1/5.2/4.1/2.3 central. **Aggregate 20 is
+credible at B=4 only in the optimistic unpack-dominated scenario (or B=3
+if T reaches 3); central scenario needs B≈22, which is not an operating
+point.** Memory caps B before compute does: 27,796 B/token of context,
+~20k context tokens total fit beside hot 192; B=4×16k forces hot ≈160.
+Batching is a subagent-throughput feature; the main session's per-agent
+latency is still the single-stream number above. No batched engine exists
+yet — this is the simulator and the queue fix, not the batcher.
+
+Partner-node splits (`tools/pi_split_sim.py`, `tools/coop_verify.py`
+protocol+mock with exact greedy/rejection-sampling acceptance, tested):
+phone-drafts/partner-verifies reaches 20 at T=2.25 iff partner verify
+≤ ~93 ms at 10 ms RTT (≤53 ms at 50 ms RTT) — a fast desktop-class
+partner qualifies, but the only runtime partner in premise is Pi's host
+plus optionally a Pi 5. **Pi 5 8GB verdict: prepare it as Pi framework
+host / tool executor / always-on phrase-prefix-RAG memory, not as a
+compute partner.** Its A76×4 at ~0.85× phone speed and 8 GB RAM (pack is
+24 GB; NVMe streaming adds ~556 ms/pass uncached) make verify (~210 ms
+compute lower bound → ~10 tok/s), layer split (serial ≤11.1 at any f),
+and cold-expert streaming over GbE (≤6.2 tok/s) all slower than the phone
+alone. What it does buy: Pi framework + tools off the phone (restores up
+to ~20% if they would otherwise steal phone CPU; ~0 if Pi already lives
+elsewhere), always-on retrieval/phrase drafting memory (value = acceptance
+uplift, p 0.56→0.72 would be 12.5→16.5 tok/s in the model), prefix/RAG
+cache for accuracy and TTFT, and a batching coordinator. AI HAT+
+(Hailo) does not help LLM decode — it is a vision/inference accelerator
+without the memory system for 35B MoE; skip it. If prepared: active
+cooler, official 27W PSU, NVMe HAT + SSD, wired Ethernet; spend the same
+money on phone cooling first if sustained clocks are the binding term.
+
+### What wave 3 implemented
+
+`tools/accept_sim.py` (log-fitted acceptance simulator), `tools/batch_sim.py`
+(multi-agent batching), `tools/pi_split_sim.py` (partner splits incl. Pi 5
+preset), `tools/coop_verify.py` (exact cooperative-verify protocol + mock,
+greedy and rejection sampling, context-hash pinning), `quant/draft_train/`
+(MTP-LoRA-first training scaffolding + data contract), `engine/nord/tools/lut_bench.c`
+(LUT vs unpack vs int8 microbench; host numbers labeled), nordchat request
+queue + cached-token usage, docs/PI.md (provider config, server audit,
+batching table), sweep stage 9 (K=16 draft cap + full exact stack).
+Tests: test_wave3_{sim,coop,draft,pi,pi_batch}.py, all passing with the
+existing suites; Nord output unchanged.
+
+**Single highest-leverage next step:** fetch the pack, implement
+`NORD_DUMP_HIDDEN`, generate on-policy Pi tool-use traces, and LoRA-adapt
+the MTP head on thx/Geekom — acceptance is the multiplier, every other
+lever is a percentage. In parallel, the device sweep (stage 8/9) prices
+suffix/phrase/dense-Q8 on real silicon.
+
 ## 日本語メモ
 
 おすすめは、まず正確な2つ（適応ドラフト長 `NORD_ADAPT_DRAFT` と cross-layer prefetch
@@ -455,3 +573,6 @@ sweep stage 8で実測し、勝ったものだけ既定に入れることです�
 バースト約13–13.5、持続約11–12 tok/s、攻め設定で約14–15、15はドラフト品質
 （受理率約72%）が要り、20はSD855では物理的に届きません。いちばん有望な改革の賭けは、
 本人の文章に適応するドラフタ（今はフレーズ記憶、次はMTPヘッドのLoRA）です。
+
+
+Wave 3の前提は、実行時はPi（pi.devのマルチエージェント基盤）との併用だけ、学習はthx/Geekom可、Raspberry Pi 5 8GBは寄与するなら準備可、です。算数は `tools/accept_sim.py` で、単独20 tok/s exactは受理率p≈0.85か、カーネル×1.3＋p≈0.73が必要で、計画としては信用できません。現実的な伸びはp→0.67（MTPヘッドLoRA＋検索スタック）＋カーネル×1.1で15〜16です。おすすめは、pack取得→`NORD_DUMP_HIDDEN`実装→Piのツール使用トレースでMTP LoRA、の順です。Piマルチエージェントの集計20 tok/sは、バッチング楽観シナリオでB=4（1エージェントあたり約5.2）なら届く見積もりです。Pi 5 8GBは計算パートナーとしては遅く（verify約10 tok/s、層分割・expertストリーミングも単独以下）、おすすめはPi基盤ホスト＋ツール実行＋常時フレーズ/プレフィックス/RAG記憶として準備することです。AI HAT+はLLM decodeに効きません。

@@ -549,3 +549,37 @@ ctx16384、draft 0:10:1:0:0.9、開始皮膚温<39°C）で測定。Nord等価�
 Nord公表7.7〜8.8に並び一部上回った（bigクロック1.71GHzキャップ下、hugepagesなし）。
 bigonly（7,4,5,6、hot200）は4.64〜8.32で劣る。終了時皮膚温45〜49°Cのバースト値で、
 11 tok/sゲート未達。次は冷却、thermalキャップ解除可否、draft受容率の順。
+
+## Thermal cap bypass and CPU OC kernel assessment (2026-12-24)
+
+The 1.7088 GHz big-policy cap is written by a userspace daemon, almost certainly
+Qualcomm `thermal-engine` (`/vendor/bin/thermal-engine`) or Samsung's
+`sec-thermal-1-0` HAL, or by kernel thermal-zone cooling devices. On the d2q
+Android 12 dump `/vendor/etc/thermal-engine.conf` is empty (84 bytes), so the
+classic set-point edit does nothing here. Reversible, no-reboot isolation plan:
+read-only inventory (ps, init.svc.*, dumpsys thermalservice, policy max values,
+thermal zones, cooling devices), then SIGSTOP one daemon at a time, write
+policy4=2419200 / policy7=2841600, watch 60 s, always SIGCONT. Whichever freeze
+holds the cap identifies the writer; operation is then `stop <daemon>` during
+benching with kernel zones and PMIC emergency shutdown left intact. Abort if
+CPU zone >90 C or battery >48 C; never touch critical trips. Magisk
+disable-thermal modules are rejected: they need a reboot (collides with
+recovery-mode Magisk) and strip emergency protection. Device test pending:
+adb was offline on 2026-12-24 morning, so this is a plan, not a result.
+
+ShinyKernel (SM-N9750, Android 12) as an OC base: only `d2q_chn_hk_defconfig`
+exists, no JP overlay, so FeliCa/modem risk on SCV45. CPU frequency/voltage on
+SM8150 is governed by the OSM hardware LUT; editing DTS OPP tables
+(sm8150-v2.dtsi) alone does not create new operating points. Prime-core OC
+would barely move this workload anyway (decode spreads over 4 big + 2 little;
+the walls are core_ctl isolation, already fixed, and sustained heat). Verdict:
+do not flash; first remove the thermal cap on stock+root and measure sustained
+with cooling. If a kernel is ever built, boot-only swap with stock
+boot/dtbo/recovery backed up and the 4-file stock flash as the way back.
+
+日本語メモ: 1.7088GHzキャップの書き手はthermal-engineかsec-thermal-1-0か
+カーネルcooling device。thermal-engine.confは空なので設定編集は効かない。
+SIGSTOPで1つずつ凍結して上限を書き戻し、維持されるかで特定するのが可逆で
+再起動不要の本命。緊急停止経路は残す。実機テストはadbオフラインのため未実施。
+ShinyKernelはJP設定が無く、CPU OCはOSM LUT介入が必要でDTS編集だけでは不可。
+焼かず、まず純正+rootでキャップ解除と冷却持続測定を優先する。

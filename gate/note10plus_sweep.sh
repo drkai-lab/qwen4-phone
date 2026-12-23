@@ -60,7 +60,7 @@ run_config() { # stage label -- uses the winner-state globals; caller sets the k
   if [ $UNROOTED = 0 ]; then adb -s $D shell "su -c 'RA_KB=$RA sh /data/local/tmp/nord/tune.sh'" </dev/null >/dev/null 2>&1; fi
   adb -s $D shell 'sh /data/local/tmp/chat/chat.sh stop; sh /data/local/tmp/chat/chat.sh start lan' </dev/null >/dev/null
   sleep 5; curl -s -m 900 $U/v1/chat/completions -H 'Content-Type: application/json' -d @gate/rl/hi.json > /dev/null
-  log=$(adb -s $D shell 'grep -h "experts" /data/local/tmp/chat/server.log | tail -1' </dev/null | tr -d '\r')
+  log=$(adb -s $D shell 'grep -hE "experts [0-9]+/" /data/local/tmp/chat/engine.log 2>/dev/null | tail -1' </dev/null | tr -d '\r')
   echo "### $stage $label cpus=$CPUS hot=$HOT draft=$DRAFT minu=$MINU ffnpar=$FFNPAR spin=$SPIN hcch=$HCCH ra=$RA rt=$RT adapt=$ADAPT xp=$XP suffix=$SUFFIX stack=$STACK phrase=$PHRASE dq8=$DQ8 dynk=$DYNK | $log"
   case "$log" in *"experts 8/"*) ;; *) echo "FAIL: engine log does not show experts 8/... (got: $log)"; exit 4;; esac
   local t0=$(skin) f0=$(freq) vals=""

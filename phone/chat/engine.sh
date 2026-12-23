@@ -15,5 +15,7 @@ ARGS=$(echo "$ARGS" | sed "s/--ctx [0-9]*/--ctx ${CTX:-32768}/")
 # busy if another nord runs or holds hugepages (whatever count this phone has, or none)
 HF=$(grep HugePages_Free /proc/meminfo | tr -dc 0-9); HT=$(grep HugePages_Total /proc/meminfo | tr -dc 0-9)
 if pidof nord >/dev/null || [ "${HF:-0}" -lt "${HT:-0}" ]; then echo "E engine busy: another nord run is active (benchmark?). Try again when it finishes."; exit 3; fi
-if [ "$1" = "--serve" ]; then exec ./nord -m $MODEL $ARGS --sweep $SWEEP --serve; fi
-exec ./nord -m $MODEL $ARGS --prompt "$1" --bench "$2" --sweep $SWEEP
+# engine stderr (model line incl. "experts N/256", arena) goes to engine.log: nordchat's pipe
+# protocol is stdout-only and would otherwise swallow the verification line the sweep gate needs
+if [ "$1" = "--serve" ]; then exec ./nord -m $MODEL $ARGS --sweep $SWEEP --serve 2>>/data/local/tmp/chat/engine.log; fi
+exec ./nord -m $MODEL $ARGS --prompt "$1" --bench "$2" --sweep $SWEEP 2>>/data/local/tmp/chat/engine.log

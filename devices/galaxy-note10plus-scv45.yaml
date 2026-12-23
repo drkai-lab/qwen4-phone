@@ -1,0 +1,37 @@
+# Measured on the real unit 2026-12-23 (adb probe, stock unrooted OneUI, no software update applied).
+# Galaxy Note10+ SCV45 (au), Snapdragon 855. Fingerprint:
+# KDDI/SCV45_jp_kdi/SCV45:12/SP1A.210812.016/SCV45KDS1DWF2:user/release-keys, bootloader SCV45KDS1DWF2.
+id: galaxy-note10plus-scv45
+model: SCV45
+soc: SM8150
+android: 12
+adb_serial: RF8M91Q5VMX
+wifi_ip: 192.168.128.158
+tailscale_ip: none
+root: unknown
+ram_kb: 11711048
+hugepages: {total: 0, size_kb: 0}
+data_free_gb: 214
+storage_read_mbs: unknown
+isa: armv8.2-a+dotprod+fp16
+cpu_parts: []
+cores:   # id max_khz (measured cpu7 2841600, cpu0 1785600; mid cluster nominal 2419200)
+  - [0, 1785600]
+  - [1, 1785600]
+  - [2, 1785600]
+  - [3, 1785600]
+  - [4, 2419200]
+  - [5, 2419200]
+  - [6, 2419200]
+  - [7, 2841600]
+skin_sensor: /sys/class/thermal/thermal_zone60
+topk: 8
+hot_target: 200
+draft: 0:10:1:0:0.9
+ffn_par: 1
+mlock: 1
+notes:
+  - "MEASURED 2026-12-23: MemTotal 11711048 kB, MemAvailable ~4.8 GB idle stock OneUI, /data 228G total 214G free"
+  - "MEASURED: skin proxy thermal_zone60 (xo-therm), 28.9C idle; battery 56% 27.0C USB-powered at probe time"
+  - "Unrooted sweep first (--unrooted): no tune.sh, no su; OEM unlock/root not attempted"
+  - "hot_target 200 trades context for fewer cold-expert flash reads; topk stays 8"

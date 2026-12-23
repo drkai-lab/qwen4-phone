@@ -197,6 +197,46 @@ LoRA on thx or Geekom (`quant/draft_train/`). The Pi 5 8GB with HAT+SSD, cooler,
 and wired Ethernet is already on hand (user-reported); it is the always-on Pi host and memory,
 not a compute helper — see [PI.md](PI.md).
 
+## Measured on the real SCV45, unrooted (2026-12-23)
+
+The phone arrived: SCV45 (au), Android 12, build `SCV45KDS1DWF2`, 11.7 GB RAM, 214 GB free,
+no hugepages (arena 8.12 GB normal memory, as feared). Pack pushed and sha256-verified on
+device, `experts 8/256` in the engine log. The unrooted quick sweep (code1, 2 runs/config,
+hot 200, skin starting ~39 °C) screened 19 configs; the best minimum was **5.69 tok/s**
+(draft `0:10:1:0:0.9`, cpus `7,4,5,6`), most configs landed at 5.3–5.7 min, suffix/stack
+retrieval was worse (4.4–4.6). That is half the 11.5 centre estimate, and the diagnosis
+matters more than the number:
+
+- **core_ctl isolates half the big cluster.** `core_ctl_isolated` rotates through `5,7`,
+  `6,7`, `6` even under full load; the engine pool logs `cpu7 is isolated (core_ctl),
+  skipping` / `cpu5 is isolated`. Decode pinned to `7,4,5,6` effectively runs on cpu4 plus
+  one more big core. This alone roughly halves decode versus the estimate, which assumed
+  four big cores.
+- **The 710 MHz readings were a sampling artifact.** The sweep sampled policy4 after each
+  run, at idle. Sampled *during* a 256-token bench, policy4 sat at its 2.42 GHz max and
+  policy7 reached 2.84 GHz. Schedutil is not the wall; core isolation is.
+- **Heat is the second wall.** Skin (xo-therm) went 30.4 → 44 °C within about a minute of
+  generation; battery 29 → 32 °C while USB charging. Sustained serving needs cooling
+  (case off, fan, screen off) regardless of root.
+- Direct `--bench 256` (no drafting): 5.36 tok/s, 186.5 ms/token, 8.80 GB/s effective —
+  consistent with two big cores doing the unpack work.
+
+Root is therefore not polish, it is the fix: `phone/tune.sh` already sets core_ctl
+`min_cpus` = cluster size, performance governor with min freq pinned to stock max, devfreq
+performance, swap off. Expected gain is honestly uncertain — if four big cores actually
+stay up, decode should approach the original estimate, but sustained thermals will tax it;
+measure, don't promise. True overclock beyond stock max has no safe route on SCV45
+(rechecked 2026-12-23: BeastMode is SM-N9750/Android-10/GPU-only/EOL since 2020, other
+Note10+ kernels are Exynos-only; no SCV45 kernel exists). Pinning min freq to stock max is
+throttle removal, not OC. Kernel freq-table edits would need a self-built kernel from
+Samsung source with backup/revert — not justified before the rooted stock number exists.
+
+Root route for this unit: OEM-unlock toggle on, unlock in download mode (wipes, trips Knox —
+accepted), then Odin-flash a Magisk-patched AP from the exact `SCV45KDS1DWF2` firmware
+(Samsung servers still serve it; `samloader download -m SCV45 -r KDI -v
+SCV45KDS1DWF2/SCV45QDI1DWF2/SCV45KDS1DWF2`), with stock BL/CP/CSC alongside. Back up nothing
+irreplaceable first: the pack copy on thx is the master, re-push after the wipe.
+
 ## First day, in order
 
 1. **Probe.** USB debugging on, then `probe/probe.sh`. Replace the template profile
@@ -272,3 +312,11 @@ dump は 23 トークン分が `read_hidden.py --vocab 248320` の検証を通�
 sha256 `6f40a8e7…`）ですが、実機未実行です。次は Pi 形式のツール利用トレース生成 →
 8 expert で hidden dump → thx/Geekom で MTP LoRA 学習の順。Pi 5 8GB＋HAT+SSD・クーラー・
 電源・有線 Ethernet は手元に揃っているとのこと（計算担当ではなく Pi 基盤ホスト＋常時記憶用）。
+2026-12-23 実機測定（未root）: SCV45 到着、Android 12 / `SCV45KDS1DWF2`、hugepages なし。
+quick sweep 19構成の最良は min **5.69 tok/s** で、見積もり中心 11.5 の約半分。原因は
+core_ctl が負荷中も big コアの半分（cpu5,7 / cpu6,7 等）を隔離し続け、decode が実質
+big 2コアで回っていたこと。710MHz 表示は実行後アイドル時のサンプリング誤差で、実行中は
+policy4 が 2.42GHz、policy7 が 2.84GHz まで上がっていた。皮膚温は約1分で 30→44°C。
+root 化（tune.sh の core_ctl min_cpus＋performance governor）が本命の修正で、本人の
+「実行」承認済み。真のOCは SCV45 向け安全なカーネルが無く（再確認済み）、stock max への
+min freq 固定はスロットル解除であってOCではない。冷却が前提。

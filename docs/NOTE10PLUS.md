@@ -237,6 +237,135 @@ accepted), then Odin-flash a Magisk-patched AP from the exact `SCV45KDS1DWF2` fi
 SCV45KDS1DWF2/SCV45QDI1DWF2/SCV45KDS1DWF2`), with stock BL/CP/CSC alongside. Back up nothing
 irreplaceable first: the pack copy on thx is the master, re-push after the wipe.
 
+## Rooting the SCV45: what actually happened (2026-12-23/24)
+
+Root works now, but it took most of a night, and nearly every step had a trap that
+looked like a different problem. This section is the record so nobody repeats it.
+The short version: on this phone Magisk lives in the recovery partition, a normal
+boot both ignores it and overwrites it, and several Samsung gates have to clear
+before any patched image is accepted at all.
+
+### The gates before flashing
+
+- **The OEM-unlock toggle can be missing at first.** After a factory reset it may
+  not appear in Developer options until the phone has been online: connect Wi-Fi,
+  leave date/time on automatic, open the software-update check (do not install),
+  reboot, then look again. Searching Settings for "OEM" helps confirm it is really
+  absent rather than overlooked.
+- **VaultKeeper is the real gate, and its indicator is the toggle greying out.**
+  Unlocking the bootloader (`flash.locked=0`, `verifiedbootstate=orange`) is not
+  enough. Until VaultKeeper clears, flashing a patched image fails with
+  `FAIL! (Auth)` — in our case `Only official released binaries are allowed to be
+  flashed (vbmeta)` on the download screen — even though the bootloader is
+  unlocked. The sign that it has cleared is the OEM-unlock toggle showing **ON and
+  greyed out** ("bootloader already unlocked") in Developer options. That state is
+  not readable over adb (`oem_unlock_enabled` comes back null); someone has to look
+  at the screen. Do not keep retrying the flash before that visual check — every
+  retry just fails the same way.
+- **KG STATE `Checking` is not the blocker, and `Completed` is not the goal.**
+  `Checking` also appears on a normal, unenrolled phone. The state that blocks
+  flashing is `Prenormal`. There is no legitimate way to force `Completed`, and
+  the old set-the-date-forward trick does not apply to `Checking`. Chasing
+  `Completed` wasted time; the greyed-out toggle was the thing to wait for.
+- **Long-pressing Volume Up at the warning screen toggles lock state.** The same
+  gesture that confirms unlocking will re-lock an unlocked phone. We re-locked
+  ours once this way (back to `flash.locked=1` / green, Knox still untripped,
+  `sys.oem_unlock_allowed=1`, so recoverable — but it cost a full redo). Once
+  unlocked, never long-press Volume Up at that screen again. To enter download
+  mode for flashing, short-press Volume Up once at the warning, or use
+  `adb reboot download` and skip the buttons entirely.
+- **Stopping at "Downloading..." means nothing was confirmed.** If the unlock
+  confirmation screen ("Unlock bootloader?") never appeared, the phone is not
+  unlocked, whatever the download screen says. Ask what the screen actually
+  showed before flashing anything.
+- Flash the official combination — stock BL + Magisk-patched AP + CP + CSC (not
+  HOME_CSC) — from the exact firmware build on the phone. AP alone is wrong.
+  Long flashes over SSH to the Windows host die with the session, so run the
+  flasher detached (scheduled task + log file) and poll the log; a watcher that
+  auto-retries after `FAIL! (Auth)` only makes the state harder to read. Do not
+  retry on FAIL Auth: stop, photograph the download screen (KG STATE, OEM LOCK,
+  WARRANTY VOID, the red error line), and diagnose from that.
+
+### Magisk lives in recovery on this phone
+
+The Note10+ has no ramdisk, so Magisk cannot go in the boot image. It is patched
+into the **recovery** partition ("Recovery Mode" in the Magisk app; verify
+`RECOVERYMODE=true` in the patched recovery's `.backup/.magisk`). Consequences,
+all of which bit us:
+
+- **A normal boot is a non-root boot.** The Magisk app shows "Not Installed",
+  `su` does not exist, and that is expected — not a failed flash. We re-patched
+  the AP once before realising the first patch had been correct all along (the
+  two patched tars were byte-identical).
+- **A normal boot also destroys the Magisk recovery.** `/vendor/recovery-from-boot.p`
+  (about 14 MB) restores the stock recovery on boot. Our first successful flash
+  was followed by a normal boot into setup, which quietly overwrote the Magisk
+  recovery. After that, no key combination could produce a root boot, because
+  there was nothing left to boot into.
+- **The first boot after flashing must be the recovery combo.** Power off, cable
+  connected, hold **Volume Up + Power**, and release **both buttons the moment it
+  vibrates and the splash/Galaxy logo appears** — not at the unofficial-software
+  warning screen. Holding until the warning is too long and lands in the recovery
+  menu; that wrong timing, repeated, looks exactly like "root boot is impossible".
+  Holding Volume Up through the logo is the recovery menu. Releasing at the
+  vibration is the Magisk boot.
+- **`adb reboot recovery` alone is not enough.** Without the Volume Up key being
+  detected during boot, Magisk does not activate and the phone falls through to a
+  normal, non-root Android boot. (Holding Volume Up during an adb-triggered
+  reboot also failed for us; the reliable path was the physical combo from
+  power-off.)
+- **Recovery can be re-flashed on its own.** If the Magisk recovery was
+  overwritten, there is no need to redo the whole BL/AP/CP/CSC flash and wipe.
+  Flashing just the patched `recovery.img` to the RECOVERY partition with
+  `--no-reboot` worked, kept data and adb authorisation, and left the phone in
+  download mode ready for the combo: Volume Down + Power for 7 seconds to leave
+  download mode, then immediately Volume Up + Power, release both at the
+  vibration/splash. That is what finally produced "Installed" in the Magisk app.
+- A bootloop on the unofficial-software warning after the first Magisk flash was
+  fixed by recovery **Wipe data/factory reset** plus **Wipe cache partition**.
+  The warning screen itself is normal on an unlocked Samsung; it repeating is
+  the loop. The SS RDX crash-dump screen exits with Volume Down + Power for
+  3 seconds. Keep a stock-firmware recovery flash (BL + stock AP + CP + CSC)
+  ready as the way back before starting.
+
+### After root: keep it
+
+- **Never normal-reboot.** Every ordinary reboot is a non-root boot and, via
+  `recovery-from-boot.p`, risks overwriting the Magisk recovery again. If a
+  reboot is unavoidable (Magisk additional setup may ask for one), it must be
+  the Volume Up + Power combo with release at the vibration. Plan work so the
+  phone stays up: pack push, `tune.sh`, and sweeps all happen in one root
+  session. Disabling the recovery-restore (renaming `recovery-from-boot.p`
+  under root) is the obvious hardening; verify it actually took before trusting
+  a reboot.
+- **Grant Shell superuser explicitly.** Magisk being installed does not mean
+  `adb shell su` works: our first `su -c id` was denied because the grant dialog
+  had been missed and the denial recorded. Fix it in the Magisk app under
+  Superuser → Shell → allow, or re-run `su` and tap Allow. Check this before
+  diagnosing `tune.sh` failures.
+- USB debugging authorisation resets with wipes, and the RSA dialog sometimes
+  does not appear. Revoking USB debugging authorisations, toggling USB debugging
+  off/on, replugging, and restarting the adb server on the host all retrigger it.
+  "Unauthorized" with no dialog is a host/phone handshake state, not a cable or
+  driver fault, once the Samsung driver and interface are present.
+
+### The order that works, start to finish
+
+1. Exact-build firmware on hand (BL/AP/CP/CSC + HOME_CSC), Magisk-patched AP with
+   Recovery Mode verified, stock flash kept as the way back, flasher detached
+   with a log.
+2. Wi-Fi setup completed (not skipped), date/time automatic, software-update
+   check opened but nothing installed. OEM-unlock toggle present and ON.
+3. Unlock via download mode (long-press Volume Up once, confirm, wipe). Verify
+   `flash.locked=0` / orange over adb. Never long-press Volume Up again.
+4. Wait for the OEM-unlock toggle to show **ON and greyed out** (VaultKeeper
+   cleared) — visually, on the phone. Only then flash BL + patched AP + CP + CSC.
+5. First boot is the combo: Volume Up + Power, release both at vibration/splash.
+   If it loops on the warning, recovery wipe data + cache, then combo again.
+6. Magisk app shows Installed; grant Shell superuser; confirm `su -c id` = root.
+7. From here, no normal reboots. Push the pack, run `tune.sh`, sweep — one
+   session.
+
 ## First day, in order
 
 1. **Probe.** USB debugging on, then `probe/probe.sh`. Replace the template profile
@@ -320,3 +449,58 @@ policy4 が 2.42GHz、policy7 が 2.84GHz まで上がっていた。皮膚温�
 root 化（tune.sh の core_ctl min_cpus＋performance governor）が本命の修正で、本人の
 「実行」承認済み。真のOCは SCV45 向け安全なカーネルが無く（再確認済み）、stock max への
 min freq 固定はスロットル解除であってOCではない。冷却が前提。
+
+2026-12-23〜24 root 化の記録（同じ失敗を繰り返さないため）: root は取れましたが、ほぼ一晩
+かかりました。要点は、Magisk がリカバリ領域に入ること、通常起動では無効なうえ上書きで
+消えること、焼き込み前に Samsung 側の関門をいくつか通す必要があることです。
+
+- 初期化直後は OEM ロック解除トグルが出ないことがあります。Wi-Fi 接続、時刻自動、
+  ソフトウェア更新チェックを開く（インストールはしない）、再起動、で出てきます。
+- 本当の関門は VaultKeeper です。ブートローダー解除（orange）だけでは不十分で、解除前は
+  patched イメージの焼き込みが `FAIL! (Auth)`（vbmeta の署名拒否）で落ちます。解除の目印は
+  OEM ロック解除トグルが**オンかつグレーアウト**になっていることで、これは adb では読めず
+  実機画面での目視確認が必要です。確認前に焼き込みを繰り返しても同じ失敗です。
+- KG STATE の `Checking` は通常状態でも出るもので、焼き込みを止めるのは `Prenormal` です。
+  `Completed` を目指す必要はなく、強制的にする正規の方法もありません。
+- 警告画面での音量上長押しはロック／解除のトグルです。解除後に長押しすると再ロックに
+  戻ります（実際に一度やりました）。解除後は二度と長押ししないこと。ダウンロードモードへは
+  音量上を短く1回、または `adb reboot download` で入ります。「Downloading...」で止まって
+  いるだけでは解除確認画面を通っておらず、未解除です。
+- 焼き込みは公式の組み合わせ（純正 BL＋Magisk patched AP＋CP＋CSC、HOME_CSC ではない）を
+  実機と同一ビルドのファームウェアで。長時間の焼き込みは SSH 切断で死ぬので、切り離して
+  ログを取る形で実行し、FAIL Auth では自動リトライせず画面を写真で記録して切り分けます。
+- Note10+ は Ramdisk が無いため Magisk は**リカバリ領域**に入ります（パッチ時の
+  「リカバリモード」、patched recovery 内の `RECOVERYMODE=true` で確認）。通常起動では
+  Magisk アプリが「Not Installed」表示で `su` も無く、それが正常です。焼き込み失敗では
+  ありません（実際、前回のパッチが正しかったのに再パッチしました）。
+- 通常起動は `/vendor/recovery-from-boot.p` によって純正リカバリを復元し、Magisk 入り
+  リカバリを上書きします。最初の焼き込み成功後に通常起動でセットアップしたため消えて
+  しまい、その後はどんなキー操作でも root 起動できませんでした。
+- 焼き込み後の初回起動は必ずキーコンボです。電源オフ、ケーブル接続、**音量上＋電源**を
+  押し、**振動してスプラッシュ／Galaxy ロゴが出た瞬間に両方離す**。警告画面まで押し続ける
+  のは遅すぎてリカバリメニューに入ります（このタイミング違いが「root 起動できない」に
+  見えました）。音量上を押し続ければリカバリメニュー、振動で離せば Magisk 有効起動です。
+- `adb reboot recovery` だけでは Magisk は有効化されず、通常起動に落ちます。
+- 上書きされた場合は全体を焼き直す必要はなく、patched `recovery.img` だけを
+  `--no-reboot` で RECOVERY へ焼けばデータも adb 認可も残ります。そのままダウンロード
+  画面から音量下＋電源7秒で抜け、即座に音量上＋電源、振動で離す。これで最終的に
+  「インストール済み」になりました。
+- 初回焼き込み後の警告画面ループはリカバリの Wipe data＋Wipe cache で直りました。
+  警告画面自体は解除済み Samsung では正常で、繰り返すのがループです。SS RDX の
+  クラッシュダンプ画面は音量下＋電源3秒で抜けます。純正4点の復旧焼き込みを常に
+  手元に用意してから始めてください。
+- root 後は**通常再起動厳禁**です。通常再起動は root 無しに戻るうえ、リカバリ復元で
+  Magisk が消える恐れがあります。再起動が要る場合は必ず上記コンボで。pack 転送、
+  tune.sh、sweep は1回の root セッションで済ませる計画にしてください。
+- Magisk が入っていても `adb shell su` が許可されるとは限りません。許可ダイアログを
+  逃すと拒否が記録されます。Magisk アプリの Superuser → Shell を許可に変更するか、
+  `su` を再実行して許可を押してください。
+- USB デバッグ認可は初期化でリセットされ、RSA ダイアログが出ないこともあります。
+  認可の取り消し、USB デバッグのオフ／オン、ケーブル抜き差し、ホスト側 adb サーバー
+  再起動で再表示されます。
+
+正しい順序: 同一ビルドのファームウェアと復旧用純正を用意 → Wi-Fi セットアップ完了・
+時刻自動・更新チェックのみ（インストールしない）→ OEM トグルオン → ダウンロードモードで
+解除（音量上長押しはこの1回だけ）→ トグルがオンかつグレーアウトを目視確認 →
+BL＋patched AP＋CP＋CSC 焼き込み → 初回起動は音量上＋電源、振動で離す →
+Magisk「インストール済み」確認、Shell に superuser 許可 → 以後通常再起動しない。

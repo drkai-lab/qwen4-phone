@@ -237,6 +237,40 @@ accepted), then Odin-flash a Magisk-patched AP from the exact `SCV45KDS1DWF2` fi
 SCV45KDS1DWF2/SCV45QDI1DWF2/SCV45KDS1DWF2`), with stock BL/CP/CSC alongside. Back up nothing
 irreplaceable first: the pack copy on thx is the master, re-push after the wipe.
 
+## Rooted, Nord conditions replicated (2026-12-24)
+
+Root works (next section). The full `tune.sh` (every policy performance, min freq =
+stock max) was a mistake on this phone: skin hit 46 °C and the first sweep config
+managed only 4.06 tok/s, worse than unrooted. Samsung's thermal HAL then capped
+`scaling_max_freq` for both big policies at 1.7088 GHz and would not give it back
+(writing it as root is reverted instantly; it stayed capped even at 37 °C skin).
+So the rooted numbers below were measured *under that cap*, with the stock schedutil
+governor restored and only core_ctl `min_cpus` = cluster size kept from tune.sh.
+
+Conditions matched to `docs/BENCHMARKS.md` ("Speed on the phone by expert count"):
+live chat server, two code prompts, two runs each, 200-token answers, temperature 0,
+8 experts (`experts 8/256` verified), hot 192, ctx 16384, draft `0:10:1:0:0.9`,
+cooled to skin <39 °C before each variant (xo-therm; ~41 °C by first token after
+model load). The Nord's decode set is 2 big + 4 little (`7,6,0,1,2,3`); the closest
+Note10+ equivalent is `7,4,0,1,2,3`.
+
+| Config | code1 r1/r2 | g1 r1/r2 | range |
+|---|---|---|---|
+| Nord (765G, BENCHMARKS.md) | — | — | **7.7–8.8** |
+| Note10+ Nord-equivalent `7,4,0,1,2,3`, hot 192 | 5.81 / 7.22 | 6.80 / 7.07 | 5.81–7.22 |
+| Note10+ `7,4,5,6,0,1` (4 big + 2 little), hot 192 | 8.58 / 9.17 | 7.69 / 8.92 | **7.69–9.17** |
+| Note10+ `7,4,5,6` big-only, hot 200, ctx 10240 | 5.62 / 6.43 | 4.64 / 8.32 | 4.64–8.32 |
+
+Reading: with all four big cores actually usable, the Note10+ already matches and
+slightly beats the Nord's published range, even with big clocks capped at 1.71 GHz
+and no hugepages. First runs are slower (cold page cache); second runs are the
+warm number. Big-only is worse than big+2little — the little cores carry real work.
+Skin reached 45–49 °C by the end of each variant, so these are burst numbers;
+sustained serving still needs cooling, and whether the 1.71 GHz cap ever lifts
+without a reboot (forbidden in Magisk-recovery operation) is open. The 11 tok/s
+gate is not met yet; the remaining levers are cooling, the thermal cap, and draft
+acceptance, in that order.
+
 ## Rooting the SCV45: what actually happened (2026-12-23/24)
 
 Root works now, but it took most of a night, and nearly every step had a trap that
@@ -504,3 +538,14 @@ min freq 固定はスロットル解除であってOCではない。冷却が前
 解除（音量上長押しはこの1回だけ）→ トグルがオンかつグレーアウトを目視確認 →
 BL＋patched AP＋CP＋CSC 焼き込み → 初回起動は音量上＋電源、振動で離す →
 Magisk「インストール済み」確認、Shell に superuser 許可 → 以後通常再起動しない。
+
+2026-12-24 root後・Nord条件再現: tune.sh全開（全policy performance＋min=max）は皮膚温46°Cで
+4.06 tok/sと未root以下になり、Samsung thermal HALがbig両policyのscaling_max_freqを
+1.7088GHzにキャップして戻らなくなった（rootで書いても即戻される）。そこでgovernorは
+stock schedutilに戻し、core_ctl min_cpus=クラスタサイズだけ残して、BENCHMARKS.mdの
+Nord条件（chat server、コード2プロンプト×2回、200tok、temp0、8expert、hot192、
+ctx16384、draft 0:10:1:0:0.9、開始皮膚温<39°C）で測定。Nord等価の2big+4little
+（7,4,0,1,2,3）は5.81〜7.22、4big+2little（7,4,5,6,0,1）は7.69〜9.17 tok/sで、
+Nord公表7.7〜8.8に並び一部上回った（bigクロック1.71GHzキャップ下、hugepagesなし）。
+bigonly（7,4,5,6、hot200）は4.64〜8.32で劣る。終了時皮膚温45〜49°Cのバースト値で、
+11 tok/sゲート未達。次は冷却、thermalキャップ解除可否、draft受容率の順。

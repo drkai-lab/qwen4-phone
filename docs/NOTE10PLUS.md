@@ -692,3 +692,27 @@ wrapper fix. Revert to stock boot via watcher; do not reflash stage3/3b1.
 日本語メモ: 無改造ビルドでもホーム不達。原因候補はrepack形式で、
 純正kernel先頭のUNCOMPRESSED_IMGヘッダ20バイトが欠けていた。
 次回はImage-dtb（ヘッダ付き）で再packして単一変数テスト。
+
+Stage3b2 success (2026-12-25): boot-stage3b2-test.img (sha256
+d6def4fd1249ee85b279a24f1576830b77240111888119a9d84992ceb6e12cc9,
+reproducible via kernel/reproduce_stage3b2.py; image itself on thx
+C:\Users\thx\SCV45-stage3b2-final\, not in repo) flashed boot-only
+--no-reboot, no retry, samloader exit=0 06:14 JST. User confirmed home
+screen reached on normal boot. Verified over adb (RF8M91Q5VMX device,
+SCV45_jp_kdi): uname 4.14.190-25915284-abSCV45KDS1DWF2 #4 SMP PREEMPT
+Thu Dec 24 11:30:53 UTC 2026 (self-built kernel, vermagic matched),
+fingerprint KDDI/SCV45_jp_kdi/SCV45:12/SP1A.210812.016/SCV45KDS1DWF2,
+boot_completed=1, flash.locked=0, verifiedbootstate=orange. Magisk app
+present but inactive on normal boot (no su, as expected; Magisk remains
+in recovery). Pack intact at /data/local/tmp/nord (trunk-slim.gguf
+13,370,067,872 B, experts 8,635,026,256 B, nord -> nord-r13), /data 22%
+used. Conclusion: UNCOMPRESSED_IMG wrapper was the stage3/3b1 blocker;
+unmodified official-source build + correct repack boots normally.
+Next single variable (proposal): SAR_RAMDISK port only, protections
+stock, no ramdisk payload (fallback path), same repack method; then
+protections-off only; then SAR+Magisk ramdisk for normal-boot root.
+Each stage: stock boot revert ready, boot-only --no-reboot, no retry,
+home+adb verify before next stage.
+日本語メモ: stage3b2で通常起動・ホーム到達を実測。自前ビルドカーネル
+稼働、Magiskは通常起動では非有効（想定通り）、pack無事。次は単一変数で
+SAR移植のみ（保護は純正、ramdiskなし）→保護無効化のみ→SAR+Magisk。

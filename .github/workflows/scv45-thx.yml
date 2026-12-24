@@ -1,0 +1,30 @@
+name: SCV45 stage 3b2 on THX
+on:
+  push:
+    branches: [kai/note10plus-8expert]
+    paths: [.github/workflows/scv45-thx.yml]
+permissions:
+  contents: read
+jobs:
+  repack:
+    runs-on: [self-hosted, THX]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: true
+      - name: Repack and verify SCV45 image
+        shell: bash
+        run: |
+          set -eu
+          python3 kernel/build_stage3b2.py
+          cd kernel
+          sha256sum boot-stage3b2-test.img > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scv45-stage3b2-untested
+          if-no-files-found: error
+          path: |
+            kernel/boot-stage3b2-test.img
+            kernel/SHA256SUMS

@@ -57,6 +57,12 @@ def main():
     draft_forced = opt(argv, '--draft')
     if not argv: sys.exit(__doc__.splitlines()[1])
     prof = yaml_min(argv[0])
+    # A fresh probe of the au unit must keep the measured settings. Explicit
+    # profile and command-line values still take priority.
+    scv45 = prof.get('model') == 'SCV45'
+    if scv45:
+        for key, value in {'topk': '8', 'ctx': '16384', 'ffn_par': '1', 'mlock': '1'}.items():
+            prof.setdefault(key, value)
     man = json.load(open(argv[1] if len(argv) > 1 else os.path.join(os.path.dirname(__file__), '..', 'pack', 'manifest.json')))
     if 'dotprod' not in prof.get('isa', ''):
         sys.exit(f"{prof.get('soc')} has no ARMv8.2 dot-product instructions; the engine's kernels need them (see AGENTS.md, older phones)")
@@ -137,7 +143,8 @@ def main():
         sys.exit(f"--draft {draft}: want K:mtpk:ngmin:pskip:pth, e.g. 0:10:1:0:0.9")
     draft_src = '--draft' if draft_forced else ('profile draft' if prof.get('draft') else 'manifest draft')
     print(f'SWEEP="{draft}"   # drafting K:mtp_chain:ngram_min:pskip:pth ({draft_src})')
-    print(f"ln -sf {man['engine']} nord")
+    engine = 'nord-android-note10plus' if scv45 else man['engine']
+    print(f"ln -sf {engine} nord")
     env = dict(man.get('env', {}))
     if topk is not None: env['NORD_TOPK'] = str(topk)
     for k, v in env.items():

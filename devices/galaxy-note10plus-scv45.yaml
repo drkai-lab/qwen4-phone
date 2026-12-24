@@ -26,12 +26,11 @@ cores:   # id max_khz (measured cpu7 2841600, cpu0 1785600; mid cluster nominal 
   - [7, 2841600]
 skin_sensor: /sys/class/thermal/thermal_zone60
 topk: 8
-hot_target: 200
+ctx: 16384
 draft: 0:10:1:0:0.9
 ffn_par: 1
 mlock: 1
 notes:
   - "MEASURED 2026-12-23: MemTotal 11711048 kB, MemAvailable ~4.8 GB idle stock OneUI, /data 228G total 214G free"
   - "MEASURED: skin proxy thermal_zone60 (xo-therm), 28.9C idle; battery 56% 27.0C USB-powered at probe time"
-  - "Unrooted sweep first (--unrooted): no tune.sh, no su; OEM unlock/root not attempted"
-  - "hot_target 200 trades context for fewer cold-expert flash reads; topk stays 8"
+  - "2026-12-24: measured 4 big + 2 little, hot 192 at ctx 16384, 8 experts, stock schedutil"

@@ -1,5 +1,10 @@
 # Galaxy Note10+ at 8 experts: 11 tok/s minimum, then as fast as it goes
 
+For the SCV45, start with [SCV45 setup and boot checks (日本語)](SCV45.md).
+It supersedes the early setup assumptions below. The failed stage3b1 image
+has a missing kernel wrapper and a stale AVB hash descriptor. A boot on
+the handset with the rebuilt kernel has yet to be demonstrated.
+
 The OnePlus Nord runs the full 8 experts at 7.7–8.8 tok/s on code. This branch is about a Galaxy
 Note10+ (Snapdragon 855) holding **at least 11 tok/s minimum** at the same 8 experts — no dropping
 to the 4-expert fast mode, because 4 experts is where the quality goes (see

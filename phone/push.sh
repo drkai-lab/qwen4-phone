@@ -4,6 +4,9 @@
 set -eu
 cd "$(dirname "$0")/.."
 S=$(awk '/^adb_serial:/{print $2}' "$1"); P=$2; D=/data/local/tmp/nord
+if [ "$(awk '/^model:/{print $2}' "$1")" = SCV45 ]; then
+  exec python3 phone/scv45.py --serial "$S" install --profile "$1" --pack "$P"
+fi
 W=$(awk '/^wifi_ip:/{print $2}' "$1"); W=${W:+$W:5555}   # Wi-Fi fallback for this phone only
 adb -s "$S" shell "mkdir -p $D /data/local/tmp/chat" </dev/null
 for f in $(python3 -c "import json;m=json.load(open('pack/manifest.json'));print(' '.join(x['name'] for x in m['sha256']))"); do

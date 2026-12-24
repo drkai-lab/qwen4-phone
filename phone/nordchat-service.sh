@@ -10,8 +10,10 @@ LOG=/data/local/tmp/nordchat-service.log
 (
   while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 5; done
   sleep 10
-  for c in /sys/devices/system/cpu/cpu*/core_ctl/min_cpus; do
-    [ -w "$c" ] && echo 4 > "$c" 2>/dev/null
+  for c in /sys/devices/system/cpu/cpu*/core_ctl; do
+    [ -w "$c/min_cpus" ] && [ -r "$c/max_cpus" ] || continue
+    count=$(cat "$c/max_cpus")
+    case "$count" in [1-8]) echo "$count" > "$c/min_cpus" ;; esac
   done
   dumpsys deviceidle disable >/dev/null 2>&1
   while true; do

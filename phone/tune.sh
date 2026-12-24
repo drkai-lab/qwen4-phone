@@ -7,6 +7,18 @@
 # caps still apply on top of that.
 SOC=$(getprop ro.soc.model 2>/dev/null); [ -n "$SOC" ] || SOC=$(getprop ro.board.platform 2>/dev/null)
 
+# SCV45 overheated with pinned clocks. core_ctl clusters need not match
+# cpufreq policies (4+3+1). Keep the governor, swap and thermal limits intact.
+if [ "$(getprop ro.product.model)" = SCV45 ]; then
+  for c in /sys/devices/system/cpu/cpu*/core_ctl; do
+    [ -w "$c/min_cpus" ] && [ -r "$c/max_cpus" ] || continue
+    count=$(cat "$c/max_cpus")
+    case "$count" in [1-8]) echo "$count" > "$c/min_cpus" || exit 1 ;; esac
+  done
+  echo "SCV45: core_ctl only, clocks and swap unchanged"
+  exit 0
+fi
+
 # all CPU clusters, whatever they are: Nord policy0/policy6/policy7, SD855 policy0/policy4,
 # Exynos 9825 policy0/policy4/policy6
 for p in /sys/devices/system/cpu/cpufreq/policy*; do

@@ -76,14 +76,13 @@ You'll need:
 
 The model files come ready-made, and how we built them is in [PIPELINE.md](docs/PIPELINE.md) if you want to rebuild them.
 
-## Galaxy Note10+ (in progress, not measured yet)
+## Galaxy Note10+ (SCV45)
 
-A Snapdragon 855 Note10+ has twice the Nord's big cores, roughly twice the memory bandwidth and faster
-flash, so it is the next phone we want past 11 tok/s minimum at the full 8 experts, and then as fast
-as it goes. The profiles, tuning and bench sweep are ready; the phone itself has not been measured,
-so no Note10+ numbers appear above.
-Which variants to buy (and which locked ones to avoid), the speed estimate and its weak points, and
-the first-day runbook are in [docs/NOTE10PLUS.md](docs/NOTE10PLUS.md).
+The au SCV45 has run the 8-expert model on Android 12. See the
+[SCV45 USB setup and boot checks (日本語)](docs/SCV45.md) for the local
+runtime and the separate stock-config kernel investigation. The rebuilt
+kernel still needs a device boot test. [Measurement notes](docs/NOTE10PLUS.md)
+cover the original runs, cooling and variant differences.
 
 ## What's in here
 

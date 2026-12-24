@@ -10,3 +10,7 @@ calib/mix/codechat.txt
 *.nvq
 *.bin
 *.pt
+__pycache__/
+/engine/nord/nord-android-note10plus
+/phone/runtime/
+/devices/scv45.yaml

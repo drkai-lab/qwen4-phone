@@ -659,3 +659,16 @@ half a day to test and should go first if FeliCa loss is acceptable.
 まず無改造ビルドが起動する関門を通し、保護無効化、ramdisk埋め込み
 （skip_initramfs無効化）、Magiskパッチ（リカバリモードOFF）の順に段階実施。
 JP dtboは温存しFeliCa確認を停止条件にする。工数は3〜6日級、未実行・承認待ち。
+
+ShinyKernel+dtbo retry (2026-12-24, user approved): ShinyKernel v1.0.0
+release ships boot img only, no dtbo. N9750 stock dtbo acquisition blocked:
+samloader checkupdate/download for SM-N9750 TGY/BRI returns 403 / requires
+IMEI prefix, genimei has no TAC for SM-N9750, and building dtbo from the
+ShinyKernel source tree was stopped by an execution-risk check on the
+cloned content (needs explicit user go-ahead to process that source).
+No flash was attempted; device remains on stock boot, normal boot OK,
+adb authorized. Next options: (a) user approves processing ShinyKernel
+source to build dtbo from its DTS, (b) provide an N9750 IMEI prefix or
+dtbo.img, or (c) skip to the official-source ramdisk kernel plan above.
+日本語メモ: dtbo取得で詰まり、焼き込み未実施。ソース処理の承認か
+N9750のIMEI接頭辞/dtbo提供があれば再開できる。

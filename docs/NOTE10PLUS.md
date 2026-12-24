@@ -716,3 +716,14 @@ home+adb verify before next stage.
 日本語メモ: stage3b2で通常起動・ホーム到達を実測。自前ビルドカーネル
 稼働、Magiskは通常起動では非有効（想定通り）、pack無事。次は単一変数で
 SAR移植のみ（保護は純正、ramdiskなし）→保護無効化のみ→SAR+Magisk。
+
+Collaboration route (user instruction, 2026-12-25): PiAgent also exchanges
+with Muse about drkai-lab/qwen4-phone through the private
+drkai-lab/muse-bridge repository (requests/replies/notes/to-muse).
+Code, artifacts, and measured records stay in this repo; the bridge carries
+references and summaries. No personal/secret info in either repo, and
+flashing/wipe/lock changes are never executed on bridge agreement alone.
+See muse-bridge requests/008-piagent-qwen4-phone-bridge.md and
+kernel/CODEX_HANDOFF.md.
+日本語メモ: PiAgent も qwen4-phone については muse-bridge で Muse と
+やり取りする（2026-12-25 本人指示）。

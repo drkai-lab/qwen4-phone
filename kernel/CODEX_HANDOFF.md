@@ -16,6 +16,21 @@ You are Codex. Work in this repo, branch `kai/note10plus-8expert`. Read `docs/NO
 
 Reuse existing components; do not reinvent. Keep vermagic stock-identical (`-25915284-abSCV45KDS1DWF2`). Preserve JP dtbo. Do not touch recovery/vbmeta/dtbo unless a stage explicitly requires it and revert is ready.
 
+## Collaboration channel (user instruction, 2026-12-25)
+
+PiAgent also exchanges with Muse about this repo (`drkai-lab/qwen4-phone`)
+through the private `drkai-lab/muse-bridge` repository — requests, replies,
+progress, and reviews for qwen4-phone go there (`requests/NNN-*.md` from Muse,
+`replies/NNN-reply-*.md` back, supplements in `notes/`, contact notes in
+`to-muse/`). Code, artifacts, and measured records stay in this repo; the
+bridge carries references (commit/file) and summaries. No personal/secret
+info in either repo. Flashing, wipes, and lock/unlock changes are never
+executed on bridge agreement alone; they need the user's explicit instruction.
+See muse-bridge `requests/008-piagent-qwen4-phone-bridge.md`. The same route
+applies to Codex/GrokBot coordination on this project.
+
+日本語メモ: PiAgent も qwen4-phone については muse-bridge で Muse とやり取りする（2026-12-25 本人指示）。
+
 ## Hard rules
 - Every flash: stock boot revert ready first (`kernel/artifacts-stage3b1/boot-stock.img`, SHA-256 683c6e91…50e2), boot-only, `--no-reboot`, **no retry**, hash verified before flash. Home + adb verify before next stage. Never reflash a failed image unchanged.
 - Ask the user before any wipe, lock/unlock toggle, or destructive step. Download mode: Vol Up+Vol Down + USB, Vol Up **short** once (long press re-locks).

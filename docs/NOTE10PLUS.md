@@ -672,3 +672,23 @@ source to build dtbo from its DTS, (b) provide an N9750 IMEI prefix or
 dtbo.img, or (c) skip to the official-source ramdisk kernel plan above.
 日本語メモ: dtbo取得で詰まり、焼き込み未実施。ソース処理の承認か
 N9750のIMEI接頭辞/dtbo提供があれば再開できる。
+
+Stage3/3b1 boot hang diagnosis (2026-12-25, local record only; no new
+GrokBot request sent per user instruction until Sat 17:23 GMT):
+Stage3 (SAR+protections off) and stage3b1 (unmodified official-source
+build, LOCALVERSION matched) both failed to reach the home screen.
+Stage3b1 failure isolates the cause below SAR/protections: header/cmdline
+of boot-stage3b1-stock.img match stock, but the kernel payload does not.
+Stock payload starts with Samsung's 20-byte UNCOMPRESSED_IMG header
+(magic + Image size) before the arm64 Image; the repack used the raw
+Image (pkg-stock/kernel) without that header, with stock kernel_dtb
+appended by magiskboot. Samsung bootloader expects the UNCOMPRESSED_IMG
+wrapper, so the likely failure is repack format, not kernel code.
+Fix for next test: repack with kernel = out-stock Image-dtb file
+(Image-dtb-hdr + Image, 47,521,828 B) instead of raw Image, keep stock
+kernel_dtb, single-variable stage3b2. Built Image is also ~2.1MB smaller
+than stock Image (47,521,808 vs 49,618,960 B), to re-check after the
+wrapper fix. Revert to stock boot via watcher; do not reflash stage3/3b1.
+日本語メモ: 無改造ビルドでもホーム不達。原因候補はrepack形式で、
+純正kernel先頭のUNCOMPRESSED_IMGヘッダ20バイトが欠けていた。
+次回はImage-dtb（ヘッダ付き）で再packして単一変数テスト。

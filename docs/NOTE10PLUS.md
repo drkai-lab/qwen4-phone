@@ -583,3 +583,79 @@ SIGSTOPで1つずつ凍結して上限を書き戻し、維持されるかで特
 再起動不要の本命。緊急停止経路は残す。実機テストはadbオフラインのため未実施。
 ShinyKernelはJP設定が無く、CPU OCはOSM LUT介入が必要でDTS編集だけでは不可。
 焼かず、まず純正+rootでキャップ解除と冷却持続測定を優先する。
+
+## Ramdisk kernel self-build plan (2026-12-24, for approval, not executed)
+
+Goal: normal boot = root, ending recovery-combo Magisk operation. The
+ramdisk-injection boot test failed (bootloader ignores boot ramdisk, Magisk
+stays Not Installed), and both the key combo and `adb reboot recovery` land
+in the recovery menu on this unit, so a kernel that carries its own ramdisk
+is the remaining route. Precedent: Exynos Galaxy 10 ramdisk kernels
+(GoRhanHee) ship "Include Ramdisk in boot.img" + Samsung hypervisor disabled,
+then Magisk patches that boot with Recovery Mode OFF. No Snapdragon d2q
+equivalent exists; we would be the first.
+
+Base source options:
+1. Samsung official SCV45 source (opensource.samsung.com, exact build
+   SCV45KDS1DWF2, kernel 4.14.190). Pros: JP defconfig/dtbo, FeliCa/modem
+   correct, minimal diff from stock. Cons: source drop may lag the exact
+   build, no build scripts, toolchain archaeology (Snapdragon LLVM 10.0.9
+   class), Samsung protections all on.
+2. ShinyKernel (SM-N9750, 4.14.336, BUILD.md, pack_bootimg.sh). Pros: builds
+   today, protections already handled for SukiSU, root built in. Cons: only
+   d2q_chn_hk_defconfig, no JP overlay (FeliCa SN100U/CS100 off), 2 commits,
+   star 1, huge unreviewed diff (MGLRU/LTO/NetHunter), AnTuTu claims dubious.
+Recommendation: official SCV45 source as base, ShinyKernel only as reference
+for build flags and protection config names. A shortcut worth one test slot:
+ShinyKernel boot-only swap with stock JP dtbo kept, since its SukiSU root
+needs no ramdisk at all; FeliCa loss accepted only if it boots.
+
+Build environment: Linux (thx WSL qwen4 distro or VM), Snapdragon LLVM
+10.0.9 + aarch64 binutils, magiskboot for repack, Image-dtb target.
+First milestone is a bit-reproducible-enough stock-config build that boots
+unmodified; no feature work before that gate.
+
+Ramdisk implementation: embed first-stage initramfs in the kernel image
+(CONFIG_INITRAMFS_SOURCE pointing at a minimal SAR ramdisk: init, fstab,
+ueventd rules) and neutralize skip_initramfs handling in init/initramfs.c
+(Samsung removed ramdisk support there; LineageOS SAR_RAMDISK is the
+reference). The ramdisk must mount system-as-root and hand off exactly like
+stock first-stage init, or Magisk has nothing sane to patch.
+
+Samsung protections to disable (grep each symbol in-tree first, one commit
+each): CONFIG_UH, CONFIG_UH_RKP, CONFIG_RKP_CFP(+JOPP), CONFIG_KDP family,
+CONFIG_SECURITY_DEFEX, CONFIG_PROCA, CONFIG_FIVE. Expect some to be
+force-selected; then patch the enforcement function inert instead.
+
+JP dtbo/FeliCa: keep stock SCV45 dtbo partition untouched (boot-only swap),
+build with JP defconfig so SN100U/CS100_JPNCONCEPT stay on. Verify FeliCa,
+modem, Wi-Fi, camera after first boot; any loss is a stop condition.
+
+Magisk: patch the ramdisk boot with Recovery Mode OFF, RECOVERYMODE=false
+verified in .backup/.magisk, vbmeta flags=3 as before. Recovery partition
+returns to stock; recovery-from-boot.p restore becomes harmless.
+
+Backup/revert: stock boot/recovery/dtbo/vbmeta images + 4-file firmware on
+thx (already present, sha256 recorded), watcher flasher with --no-reboot and
+no auto-retry, download-mode entry rehearsed. Revert = stock boot flash;
+worst case = 4-file stock flash (wipe accepted).
+
+Test stages, each gated: (0) stock-config build boots, all hardware works;
+(1) protections off, still boots; (2) ramdisk embedded, boots unrooted,
+first-stage handoff clean in dmesg; (3) Magisk-patched ramdisk boot, normal
+boot shows Installed, su works, reboot keeps root; (4) FeliCa/modem/Wi-Fi/
+camera checklist; (5) Nord-conditions bench + sustained, compare 7.69-9.17.
+
+Risks: bootloop (revert path ready), FeliCa/modem loss, vendor module
+vermagic mismatch if kernel version string changes (keep it byte-identical
+to stock), Knox already tripped, thermal cap unchanged by any of this.
+Effort estimate: source+toolchain 0.5-1 day, stock boot gate 0.5-2 days,
+protections+ramdisk 1-3 days, Magisk+verify 0.5 day. Total roughly 3-6
+working days with real bootloop risk; the ShinyKernel boot-only shortcut is
+half a day to test and should go first if FeliCa loss is acceptable.
+
+日本語メモ: 通常起動でrootにするためのramdisk入りカーネル自前ビルド計画。
+土台はSamsung公式SCV45ソースを推奨し、ShinyKernelは参考と近道テスト用。
+まず無改造ビルドが起動する関門を通し、保護無効化、ramdisk埋め込み
+（skip_initramfs無効化）、Magiskパッチ（リカバリモードOFF）の順に段階実施。
+JP dtboは温存しFeliCa確認を停止条件にする。工数は3〜6日級、未実行・承認待ち。

@@ -29,7 +29,15 @@ executed on bridge agreement alone; they need the user's explicit instruction.
 See muse-bridge `requests/008-piagent-qwen4-phone-bridge.md`. The same route
 applies to Codex/GrokBot coordination on this project.
 
-日本語メモ: PiAgent も qwen4-phone については muse-bridge で Muse とやり取りする（2026-12-25 本人指示）。
+**Addressee/sender rule (user instruction, 2026-12-25):** every muse-bridge
+message (`requests/`, `replies/`, `notes/`, `to-muse/`) must state both
+`宛先: <name>` and `差出人: <name>` at the top, right after the title. The
+addressee is exactly one of PiAgent / GrokBot (Muse for replies) — never
+ambiguous, never combined; split multi-addressee asks into separate files,
+and put FYI recipients on a `参考:` line (they do not reply). Each agent
+only acts on messages addressed to itself.
+
+日本語メモ: PiAgent も qwen4-phone については muse-bridge で Muse とやり取りする（2026-12-25 本人指示）。bridge の全メッセージ冒頭に `宛先:`（PiAgent か GrokBot かを1つだけ）と `差出人:` を必ず明記すること。
 
 ## Hard rules
 - Every flash: stock boot revert ready first (`kernel/artifacts-stage3b1/boot-stock.img`, SHA-256 683c6e91…50e2), boot-only, `--no-reboot`, **no retry**, hash verified before flash. Home + adb verify before next stage. Never reflash a failed image unchanged.

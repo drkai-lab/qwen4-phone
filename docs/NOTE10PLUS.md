@@ -727,3 +727,26 @@ See muse-bridge requests/008-piagent-qwen4-phone-bridge.md and
 kernel/CODEX_HANDOFF.md.
 日本語メモ: PiAgent も qwen4-phone については muse-bridge で Muse と
 やり取りする（2026-12-25 本人指示）。
+
+Stage3c SAR-only build and flash (2026-12-25, boot verification pending):
+Ported the LineageOS/GoRhanHee `init/sar_ramdisk` loader to the SM-N975J
+4.14.190 tree (`kernel/apply_stage3c_sar.py`): `rd_offset` initialized,
+BOOT_MAGIC/page_size validated, `ramdisk_size == 0` returns early as the
+stock SAR fallback, and `CONFIG_ANDROID_BOOT_PARTITION="/dev/sda20"`
+(measured `/dev/block/by-name/boot`). Protections remain stock. A SAR
+ramdisk is loaded only if present; `ramdisk_execute_command` is forced to
+`/init` only after a successful SAR ramdisk load so the no-payload fallback
+keeps the stock path. Built with Snapdragon LLVM 10.0.9 (needed for the
+Samsung `-mllvm -cfp-jopp/-cfp-ropp` RKP_CFP flags) + AOSP gcc 4.9 binutils,
+LOCALVERSION=-25915284, BUILD_NUMBER=SCV45KDS1DWF2. Image-dtb SHA-256
+63c6d6ae45acaeeea982c87f6415b7dfe6a7fe9c2990d43a732c6a617a5f1e74;
+repacked with the same Samsung wrapper + stock DTB method as stage3b2 to
+boot-stage3c-sar.img SHA-256
+75399cdd6b15330ebb2e65d5d8391ab2cbded9829d3144e81ee25d94e22ec97f
+(67,108,864 B, header ramdisk_size=0). Flashed boot-only `--no-reboot`, no
+retry, samloader exit=0 at 08:57 JST; stock boot revert hash verified
+before flash. Expected dmesg marker: `SAR_RD: No ramdisk in boot image,
+falling back to stock SAR`. Normal-boot/home/adb verification: PENDING.
+日本語メモ: stage3cはSAR_RAMDISKコードのみ追加（保護は純正、ramdiskなし）。
+Snapdragon LLVM 10.0.9でビルドし、stage3b2と同じ方法でboot化。08:57に
+bootのみ焼き込みexit=0。起動確認待ち。
